@@ -76,9 +76,9 @@ describe('controls refusals', () => {
       + 'It resets on December 1, 2026 at 00:00 UTC. Something else the server added.');
     expect(limit?.code).toBe(93);
     expect(limit?.message).toBe('Your monthly spend limit in this team is reached ($10.00 of $10.00). It resets on December 1, 2026 at 00:00 UTC.');
-    const rule = readRefusal('Failed to run model: You can\'t use openai/sora-2 in this team. Model Access rules decide which models can run.');
+    const rule = readRefusal('Failed to run model: You can\'t use google/veo3-1 in this team. Model Access rules decide which models can run.');
     expect(rule?.code).toBe(92);
-    expect(rule?.message).toBe('You can\'t use openai/sora-2 in this team. Model Access rules decide which models can run.');
+    expect(rule?.message).toBe('You can\'t use google/veo3-1 in this team. Model Access rules decide which models can run.');
     expect(rule?.help).not.toContain('API key');
   });
 

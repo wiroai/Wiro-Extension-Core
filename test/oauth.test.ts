@@ -133,6 +133,33 @@ describe('tokens', () => {
       ['Apps/OAuth/Revoke', { token: 'wiro_at_1', token_type_hint: 'access_token', client_id: 'wiro-extension-chrome' }],
     ]);
   });
+
+  it("tells a store build's app when the sign-in ends, and a failing app stops nothing", async () => {
+    let told = 0;
+    const store = {
+      openPaywall: async () => {},
+      pending: async () => [],
+      finish: async () => {},
+      signedOut: async () => { told += 1; throw new Error('UNKNOWN_MESSAGE'); },
+    };
+    const storage = memoryStore({ [TOKENS_KEY]: tokens() });
+    const calls: Call[] = [];
+    const oauth = new OAuth(testPlatform({ storage, store }), DEFAULT_CONFIG, fakeFetch({ 'Apps/OAuth/Revoke': () => ({}) }, calls));
+    await oauth.signOut();
+    expect(told).toBe(1);
+    expect(await storage.get(TOKENS_KEY)).toBeUndefined();
+    expect(calls).toHaveLength(2);
+
+    // Signing out again with nothing stored tells nobody.
+    await oauth.signOut();
+    expect(told).toBe(1);
+
+    // Wiro ended the grant: the app is told too.
+    await storage.set(TOKENS_KEY, tokens({ expiresAt: Date.now() - 1000 }));
+    const ended = new OAuth(testPlatform({ storage, store }), DEFAULT_CONFIG, fakeFetch({ 'Apps/OAuth/Token': () => json({ error: 'invalid_grant' }, 400) }));
+    expect(await ended.accessToken()).toBeUndefined();
+    expect(told).toBe(2);
+  });
 });
 
 describe('the sign-in of versions before 0.2.0', () => {

@@ -187,6 +187,7 @@ export class OAuth implements TokenSource {
     const tokens = await this.stored();
     await this.platform.storage.remove(TOKENS_KEY);
     if (!tokens) return;
+    this.storeSignedOut();
     const revoke = (token: string, hint: string) => this.post(endpoints(this.config).revoke, {
       token,
       token_type_hint: hint,
@@ -198,6 +199,12 @@ export class OAuth implements TokenSource {
 
   async forget(): Promise<void> {
     await this.platform.storage.remove(TOKENS_KEY);
+    this.storeSignedOut();
+  }
+
+  /** A store build's app forgets the offer of the sign-in that ended. Not waited on. */
+  private storeSignedOut(): void {
+    void this.platform.store?.signedOut?.().catch(() => undefined);
   }
 
   async accessToken(): Promise<string | undefined> {

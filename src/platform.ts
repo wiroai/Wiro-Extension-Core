@@ -70,6 +70,12 @@ export interface Platform {
     pending(): Promise<StorePurchase[]>;
     /** Tells the app Wiro answered finish: true for these, so it finishes them. */
     finish(transactionIds: string[]): Promise<void>;
+    /**
+     * The sign-in ended (sign-out, or Wiro ended it): the app forgets the offer
+     * it saved, so its window no longer sells for that account. Never waited
+     * on; a failure is ignored.
+     */
+    signedOut?(): Promise<void>;
   };
 }
 

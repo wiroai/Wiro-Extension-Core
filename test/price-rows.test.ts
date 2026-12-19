@@ -1,9 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { PRICE_LIST_META, WiroApi } from '../src/wiro/api.js';
-import { McpClient } from '../src/mcp/client.js';
+import { afterEach, describe, expect, it } from 'vitest';
+import { OAuth } from '../src/auth/oauth.js';
+import { DEFAULT_CONFIG } from '../src/config.js';
 import { withDefaults } from '../src/gateway/gateway.js';
-import { quote } from '../src/pricing/price.js';
+import { formatBalance, setMoneyUnit } from '../src/pricing/money.js';
+import { quote, shortPricing } from '../src/pricing/price.js';
 import type { ModelDetail, ModelParameter, PriceRow } from '../src/types.js';
+import { WiroApi } from '../src/wiro/api.js';
+import { WiroClient } from '../src/wiro/client.js';
+import { fakeFetch, memoryStore, testPlatform, tokens } from './fake-wiro.js';
 
 // Wiro's own rows for two live models (Tool/Detail dynamicprice, 2026-11-28).
 const VEO_ROWS: PriceRow[] = [
@@ -27,7 +31,7 @@ function select(id: string, values: string[], extra: Partial<ModelParameter> = {
   return { id, type: 'select', label: id, required: false, options: values.map(value => ({ label: value, value })), advanced: false, ...extra };
 }
 
-// get_model_schema's model, as Wiro-MCP writes it: a required select gets a sample, not a default.
+// The models as the panel reads them from Tool/Detail: a required select gets a sample, not a default.
 const veo: ModelDetail = {
   slug: 'google/veo3-1', title: 'Veo 3.1', categories: [], pricing: '$1.6 to $4.8 / per run',
   parameters: [{ title: '', items: [select('resolution', ['720p', '1080p', '4k'], { default: '720p' }), select('durationSeconds', ['4', '6', '8'], { required: true, sample: '4' })] }],
@@ -38,43 +42,41 @@ const vsr: ModelDetail = {
   parameters: [{ title: '', items: [select('resolution', ['720p', '1080p', '2160p'], { required: true, sample: '1080p' })] }],
 };
 
-function fakeMcp(result: { structured?: unknown; meta?: Record<string, unknown>; isError?: boolean; text?: string }, calls: unknown[][] = []): McpClient {
-  return {
-    callTool: async (...args: unknown[]) => {
-      calls.push(args);
-      return { text: result.text ?? 'ok', isError: result.isError ?? false, structured: result.structured, meta: result.meta };
-    },
-  } as unknown as McpClient;
+function apiFor(row: Record<string, unknown>): WiroApi {
+  const platform = testPlatform({ storage: memoryStore({ 'wiro.oauth.tokens': tokens() }) });
+  const fetchImpl = fakeFetch({ 'Tool/Detail': () => ({ result: true, errors: [], tool: [row] }) });
+  return new WiroApi(new WiroClient(DEFAULT_CONFIG, platform, new OAuth(platform, DEFAULT_CONFIG, fetchImpl), fetchImpl));
 }
 
-describe('price rows from get_model_schema', () => {
-  it('asks for the rows and reads them from the result _meta', async () => {
-    const calls: unknown[][] = [];
-    const withRows = await new WiroApi(fakeMcp({ structured: { model: veo }, meta: { [PRICE_LIST_META]: VEO_ROWS } }, calls)).getModel('google/veo3-1');
-    expect(withRows.priceList).toEqual(VEO_ROWS);
-    // Wiro-MCP sends the rows only to a call that asks with `true` under the key in its _meta.
-    expect(calls).toEqual([['get_model_schema', { model: 'google/veo3-1' }, undefined, { 'ai.wiro/priceList': true }]]);
-    const without = await new WiroApi(fakeMcp({ structured: { model: veo } })).getModel('google/veo3-1');
-    expect(without.priceList).toBeUndefined();
-    await expect(new WiroApi(fakeMcp({ isError: true, text: '## Error\n\nModel "a/b" not found.' })).getModel('a/b')).rejects.toThrow('Model "a/b" not found.');
-  });
+const options = (values: string[]) => values.map(value => ({ value, text: value }));
 
-  it('puts the ask in the tools/call params as _meta, and adds no _meta without one', async () => {
-    const sent: Array<{ params: Record<string, unknown> }> = [];
-    const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
-      const message = JSON.parse(String(init?.body)) as { id: number; params: Record<string, unknown> };
-      sent.push(message);
-      const result = { content: [{ type: 'text', text: 'ok' }], structuredContent: { model: veo }, _meta: { [PRICE_LIST_META]: VEO_ROWS } };
-      return new Response(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: message.id, result })}\n\n`,
-        { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
-    }) as typeof fetch;
-    const client = new McpClient('https://mcp.example.test/v1', { accessToken: async () => 'wiro_at_x', recoverFromUnauthorized: async () => false }, fetchImpl);
-    const model = await new WiroApi(client).getModel('google/veo3-1');
+describe('price rows from Tool/Detail', () => {
+  it('reads the rows and words the price line from them', async () => {
+    const veoRow = {
+      cleanslugowner: 'google', cleanslugproject: 'veo3-1', title: 'Veo 3.1', dynamicprice: JSON.stringify(VEO_ROWS),
+      parameters: [{ title: '', items: [
+        { id: 'resolution', type: 'select', defaultvalue: '720p', options: options(['720p', '1080p', '4k']) },
+        { id: 'durationSeconds', type: 'select', required: true, defaultvalue: '4', options: options(['4', '6', '8']) },
+      ] }],
+    };
+    const model = await apiFor(veoRow).getModel('google/veo3-1');
     expect(model.priceList).toEqual(VEO_ROWS);
-    expect(sent[0]?.params).toEqual({ name: 'get_model_schema', arguments: { model: 'google/veo3-1' }, _meta: { 'ai.wiro/priceList': true } });
-    await client.callTool('search_models', { limit: 1 });
-    expect(sent[1]?.params).toEqual({ name: 'search_models', arguments: { limit: 1 } });
-    expect('_meta' in (sent[1]?.params ?? {})).toBe(false);
+    expect(model.pricing).toBe(veo.pricing);
+    expect(model.parameters).toEqual(veo.parameters);
+
+    const vsrRow = {
+      cleanslugowner: 'kandinskylab', cleanslugproject: 'kandinsky-6-0-vsr-2-0', title: 'Kandinsky 6.0 VSR 2.0', dynamicprice: VSR_ROWS,
+      parameters: [{ title: '', items: [{ id: 'resolution', type: 'select', required: 'true', defaultvalue: '1080p', options: options(['720p', '1080p', '2160p']) }] }],
+    };
+    const upscaler = await apiFor(vsrRow).getModel('kandinskylab/kandinsky-6-0-vsr-2-0');
+    expect(upscaler.priceList).toEqual(VSR_ROWS);
+    expect(upscaler.pricing).toBe(vsr.pricing);
+
+    // Settings that no row prices are named, and a model without rows has none.
+    const partial = await apiFor({ ...veoRow, dynamicprice: JSON.stringify(VEO_ROWS.filter(row => row.inputs?.['resolution'] !== '4k')) }).getModel('google/veo3-1');
+    expect(partial.pricing).toBe('$1.6 to $3.2 / per run. Other values of `resolution` (`4k`): no fixed price; the charge follows the time the run takes.');
+    const plain = await apiFor({ cleanslugowner: 'a', cleanslugproject: 'b', cps: '0', quegroupcps: '0.0005' }).getModel('a/b');
+    expect([plain.priceList, plain.pricing]).toEqual([undefined, '$0.0005 per second of run time']);
   });
 
   it('prices the chosen settings, and shows the range until a required one is chosen', () => {
@@ -96,5 +98,27 @@ describe('price rows from get_model_schema', () => {
     const long = quote(model, { resolution: '1080p' }, { mediaSeconds: 75 });
     expect([long.label, long.note]).toEqual(['about $1.50', 'Your request will cost $1.50 for 60 seconds of input video. Only the first 60 seconds of each input are processed and billed.']);
     expect(quote(model, { resolution: '2160p' }, { mediaSeconds: 75 }).label).toBe('about $2.00');
+  });
+});
+
+describe('prices in credits', () => {
+  afterEach(() => setMoneyUnit('usd'));
+
+  it('shows a store build its amounts in credits: prices up, balances down, rates with their decimals', () => {
+    setMoneyUnit('credits');
+    const model = { ...veo, priceList: VEO_ROWS };
+    const before = quote(model, withDefaults(model, {}));
+    expect([before.label, before.note]).toEqual(['from 160 credits', 'From 160 credits to 480 credits per run, depending on the settings.']);
+    expect(quote(model, withDefaults(model, { durationSeconds: '4' })).label).toBe('160 credits');
+    const upscaler = { ...vsr, priceList: VSR_ROWS };
+    const unknown = quote(upscaler, { resolution: '720p' });
+    expect([unknown.label, unknown.note]).toEqual(['1.5 credits / video second', 'Your request will cost 1.5 credits per second of input video. Each input counts at most 60 seconds.']);
+    expect(quote(upscaler, { resolution: '1080p' }, { mediaSeconds: 12 }).label).toBe('about 30 credits');
+    // Wiro's own note too.
+    const noted = quote({ ...veo, priceList: [{ inputs: {}, price: 0.123, priceMethod: 'per-run', note: 'Each run is $0.123, billed once.' }] }, {});
+    expect([noted.label, noted.note]).toEqual(['13 credits', 'Each run is 12.3 credits, billed once.']);
+    expect(shortPricing({ slug: 'a', title: 'a', categories: [], pricing: '$0.015 to $0.025 / per second of input video' })).toBe('from 1.5 credits / video second');
+    expect(shortPricing({ slug: 'a', title: 'a', categories: [], pricing: '$0.1 to $0.6 / per run' })).toBe('from 10 credits / run');
+    expect([formatBalance(12.349), formatBalance(0.29), formatBalance(0.01)]).toEqual(['1,234 credits', '29 credits', '1 credit']);
   });
 });

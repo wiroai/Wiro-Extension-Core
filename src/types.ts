@@ -1,5 +1,6 @@
-// Shapes shared by the background script and the panel. The Wiro shapes mirror
-// the structured output of the Wiro MCP tools (@wiro-ai/wiro-mcp).
+// Shapes shared by the background script and the panel. The Wiro shapes are
+// read from the Wiro API's answers (wiro/shapes.ts, wiro/studio.ts), in the
+// form the Wiro MCP server (@wiro-ai/wiro-mcp) gives them too.
 
 /** What the user right-clicked. */
 export type ContentKind = 'image' | 'video' | 'audio' | 'selection' | 'page';
@@ -23,7 +24,7 @@ export interface Job {
   createdAt: number;
 }
 
-/** A row of search_models. */
+/** A model in a list (Tool/List). */
 export interface ModelSummary {
   slug: string;
   title: string;
@@ -63,13 +64,11 @@ export interface PriceRow {
   maxSeconds?: number;
 }
 
-/** get_model_schema → model. `priceList` is the model's price rows, from the result's _meta (Wiro-MCP 2.3.0). */
+/** A model with its form (Tool/Detail). `priceList` is the model's price rows, for pricing each setting. */
 export interface ModelDetail extends ModelSummary {
   pricingNotes?: string[];
   parameters: Array<{ title: string; items: ModelParameter[] }>;
   priceList?: PriceRow[];
-  /** Seconds a run usually takes, for models billed by run time. */
-  averageSeconds?: number;
 }
 
 export type TaskState = 'submitted' | 'running' | 'completed' | 'failed' | 'cancelled';
@@ -93,19 +92,13 @@ export interface TaskReference {
   chargedUsd?: number | null;
 }
 
-export interface NextAction {
-  tool: string;
-  arguments: Record<string, unknown>;
-  reason: string;
-}
-
 export interface TaskResult {
   state: TaskState;
   task: TaskReference;
   outputs: TaskOutput[];
+  /** The text answer of a model that writes one. */
   response?: string;
   error?: string;
-  nextAction?: NextAction;
 }
 
 export interface Account {
@@ -133,15 +126,14 @@ export interface AgentTurn {
     state: string;
     status: string;
     reply?: string;
+    /** Wiro-hosted files the reply links. */
     mediaUrls: string[];
     creditsUsed?: number | null;
   };
-  partialReply?: string;
   llmCostUsd?: number | null;
   modelRuns?: StudioRun[];
+  /** Model runs of the turn are still going, or have yet to start. */
   modelRunsPending?: boolean;
-  notes: string[];
-  nextAction?: NextAction;
 }
 
 /** An item kept in the tray to combine later. */
@@ -158,6 +150,8 @@ export interface TrayItem {
 /** A finished run, kept locally for the History view. */
 export interface HistoryEntry {
   id: string;
+  /** Wiro's task id, for a report on the result. */
+  taskId?: string;
   model: string;
   modelTitle?: string;
   actionLabel?: string;

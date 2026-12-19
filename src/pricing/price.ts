@@ -1,4 +1,7 @@
 import type { ModelDetail, ModelParameter, ModelSummary, PriceRow } from '../types.js';
+import { formatRate, formatUsd, inUnit } from './money.js';
+
+export { formatUsd } from './money.js';
 
 // The price shown before a run, worked out the way Wiro bills it and worded the
 // way wiro.ai shows it.
@@ -17,8 +20,9 @@ import type { ModelDetail, ModelParameter, ModelSummary, PriceRow } from '../typ
 //   one, is shown instead of the sentence, and a discount shows the list price
 //   struck through beside the new one.
 //
-// For a model without price rows, the quote reads the price summary that
-// Wiro-MCP returns.
+// For a model without price rows, the quote reads the price summary
+// (wiro/pricing-text.ts). A build sold through an app store shows every amount
+// in credits (money.ts), Wiro's own notes too.
 
 export interface PriceOption {
   /** "Resolution: 768P", "Input Image: Yes"; empty for a row that always applies. */
@@ -59,20 +63,6 @@ const RUN_TIME = 'No fixed price for these settings. The charge follows the run 
 const VARIES = 'Total cost varies with the run time.';
 const PIXEL_BLOCK = '1024 x 1024';
 
-export function formatUsd(amount: number): string {
-  if (amount === 0) return '$0';
-  if (amount >= 1) return `$${amount.toFixed(2)}`;
-  if (amount >= 0.01) return `$${trimZeros(amount.toFixed(3))}`;
-  return `$${trimZeros(amount.toPrecision(3))}`;
-}
-
-function trimZeros(value: string): string {
-  if (!value.includes('.')) return value;
-  const trimmed = value.replace(/0+$/, '').replace(/\.$/, '');
-  // Keep cents readable: 0.2 → 0.20.
-  return /\.\d$/.test(trimmed) ? `${trimmed}0` : trimmed;
-}
-
 function positive(value: unknown): number | undefined {
   const amount = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(amount) && amount > 0 ? amount : undefined;
@@ -99,23 +89,30 @@ export function isLiveModel(model: ModelSummary): boolean {
   return /turn by turn|live session/i.test(model.pricing ?? '');
 }
 
-/** The summary line from search_models, made short for list rows. */
+/** The price line of a model, made short for list rows. */
 export function shortPricing(model: ModelSummary): string {
+  return inUnit(shortLine(model));
+}
+
+function shortLine(model: ModelSummary): string {
   const text = (model.pricing ?? '').replace(/\s+/g, ' ').trim();
   if (!text) return typeof model.estimatedCostUsd === 'number' ? `about ${formatUsd(model.estimatedCostUsd)}` : 'price on Wiro';
   if (/^\$0 \/ per (run|output file)\b/i.test(text)) return 'free';
   if (/^per second of run time|^no fixed price/i.test(text)) return 'by run time';
   if (/^set when the run ends/i.test(text)) {
     const estimate = /listed estimate \$([0-9.]+)/i.exec(text);
-    return estimate ? `about $${estimate[1]}` : 'set when it ends';
+    return estimate ? `about ${formatUsd(Number(estimate[1]))}` : 'set when it ends';
   }
   if (isLiveModel(model)) return 'live, per turn';
   const estimated = /^~\$([0-9.]+) per run/i.exec(text);
   if (estimated) return `about ${formatUsd(Number(estimated[1]))}`;
   const rate = /^\$([0-9.]+(?:e-?\d+)?) per second of run time/i.exec(text);
-  if (rate) return `${formatUsd(Number(rate[1]))} / second`;
+  if (rate) return `${formatRate(Number(rate[1]))} / second`;
   const range = RANGE.exec(text);
-  if (range) return `from ${formatUsd(Number(range[1]))} / ${SHORT_UNITS[(range[3] ?? '').toLowerCase()] ?? 'run'}`;
+  if (range) {
+    const unit = SHORT_UNITS[(range[3] ?? '').toLowerCase()] ?? 'run';
+    return `from ${unit === 'run' || unit === 'output' ? formatUsd(Number(range[1])) : formatRate(Number(range[1]))} / ${unit}`;
+  }
   const pixel = /^\$([0-9.]+(?:e-?\d+)?)(?: to \$[0-9.]+)? per run for an output image/i.exec(text);
   if (pixel) return `from ${formatUsd(Number(pixel[1]))} / image`;
   return text
@@ -129,11 +126,11 @@ export function shortPricing(model: ModelSummary): string {
     .replace(/\. Every character.*$/i, '');
 }
 
-// A price that depends on the settings, as Wiro-MCP writes it: "$0.015 to $0.1 /
-// per second of input video".
+// A price that depends on the settings, as the price line writes it: "$0.015 to
+// $0.1 / per second of input video".
 const RANGE = /^\$([0-9.]+(?:e-?\d+)?) to \$([0-9.]+(?:e-?\d+)?) \/ per (run|output file|second of output video|second of input video|second of input audio)\b/i;
 
-// A list row's short unit, by the words Wiro-MCP writes after a price range.
+// A list row's short unit, by the words the price line writes after a price range.
 const SHORT_UNITS: Record<string, string> = {
   run: 'run',
   'output file': 'output',
@@ -227,8 +224,8 @@ function pixelSentence(row: PriceRow): string {
   const extra = positive(row.priceExtra);
   const input = hasQuantity(row) && Object.values(row.inputs ?? {}).some(value => (quantityOf(value) ?? 0) >= 1) ? positive(row.priceInput) : undefined;
   let text = `${formatUsd(Number(row.price) || 0)} for an output image up to ${PIXEL_BLOCK} pixels`;
-  if (extra) text += `, plus ${formatUsd(extra)} for each further ${PIXEL_BLOCK} block`;
-  if (input) text += `, plus ${formatUsd(input)} per ${PIXEL_BLOCK} block of each input image, at most 4 blocks per image`;
+  if (extra) text += `, plus ${formatRate(extra)} for each further ${PIXEL_BLOCK} block`;
+  if (input) text += `, plus ${formatRate(input)} per ${PIXEL_BLOCK} block of each input image, at most 4 blocks per image`;
   return `${text}.`;
 }
 
@@ -258,13 +255,13 @@ function rowQuote(row: PriceRow, model: ModelSummary, params: Record<string, unk
         approximate: false,
         label: formatUsd(amount),
         note: say(count > 1
-          ? `Your request will cost ${formatUsd(price)} per output file, ${formatUsd(amount)} for ${count} output files.`
+          ? `Your request will cost ${formatRate(price)} per output file, ${formatUsd(amount)} for ${count} output files.`
           : `Your request will cost ${formatUsd(price)} per output file.`),
       };
     }
     case 'per-input-character': {
       const chars = context.promptChars ?? 0;
-      if (chars === 0) return { approximate: true, label: `${formatUsd(price)} / character`, note: say(`Your request will cost ${formatUsd(price)} per prompt character.`) };
+      if (chars === 0) return { approximate: true, label: `${formatRate(price)} / character`, note: say(`Your request will cost ${formatRate(price)} per prompt character.`) };
       const amount = price * chars;
       return { amount, approximate: false, label: formatUsd(amount), note: say(`Your request will cost ${formatUsd(amount)} for ${chars.toLocaleString('en-US')} prompt characters.`) };
     }
@@ -273,16 +270,16 @@ function rowQuote(row: PriceRow, model: ModelSummary, params: Record<string, unk
       return inputLengthQuote(row, context, say);
     case 'per-output-video-second': {
       const length = durationParam(params);
-      if (length === undefined) return { approximate: true, label: `${formatUsd(price)} / video second`, note: say(`Your request will cost ${formatUsd(price)} per second of output video.`) };
+      if (length === undefined) return { approximate: true, label: `${formatRate(price)} / video second`, note: say(`Your request will cost ${formatRate(price)} per second of output video.`) };
       const amount = price * length;
-      return { amount, approximate: false, label: formatUsd(amount), note: say(`Your request will cost ${formatUsd(amount)} for ${seconds(length)} seconds of output video, ${formatUsd(price)} per second.`) };
+      return { amount, approximate: false, label: formatUsd(amount), note: say(`Your request will cost ${formatUsd(amount)} for ${seconds(length)} seconds of output video, ${formatRate(price)} per second.`) };
     }
     case 'per-output-megapixel':
       return { amount: price, approximate: true, label: `from ${formatUsd(price)}`, note: say(pixelSentence(row)) };
     case 'per-run-second':
-      return { approximate: true, label: `${formatUsd(price)} / second`, note: say(`Your request will cost ${formatUsd(price)} per second of run time. ${VARIES}`) };
+      return { approximate: true, label: `${formatRate(price)} / second`, note: say(`Your request will cost ${formatRate(price)} per second of run time. ${VARIES}`) };
     case 'per-total-token':
-      return { approximate: true, label: 'by tokens', note: say(`${formatUsd(price)} per input and output token. The total is known when the run ends.`) };
+      return { approximate: true, label: 'by tokens', note: say(`${formatRate(price)} per input and output token. The total is known when the run ends.`) };
     case 'reported-price':
       return price > 0
         ? { amount: price, approximate: true, label: `about ${formatUsd(price)}`, note: say('The price is set when the run ends.') }
@@ -311,7 +308,7 @@ function inputLengthQuote(row: PriceRow, context: QuoteContext, say: (sentence: 
   const length = context.mediaSeconds;
   if (length === undefined) {
     const most = cap === undefined ? '' : ` Each input counts at most ${seconds(cap)} seconds.`;
-    return { approximate: true, label: `${formatUsd(price)} / ${media} second`, note: `${say(`Your request will cost ${formatUsd(price)} per second of input ${media}.`)}${most}` };
+    return { approximate: true, label: `${formatRate(price)} / ${media} second`, note: `${say(`Your request will cost ${formatRate(price)} per second of input ${media}.`)}${most}` };
   }
   const counted = cap === undefined ? length : Math.min(length, cap);
   const amount = price * counted;
@@ -342,7 +339,8 @@ function rowPriceText(row: PriceRow): string {
   if (!unit) return 'by run time';
   if (price === 0 && (row.priceMethod === 'per-run' || row.priceMethod === 'per-output-file')) return 'Free';
   const cap = maxSecondsOf(row);
-  return `${formatUsd(price)} / ${unit}${cap === undefined ? '' : `, each input at most ${seconds(cap)} seconds`}`;
+  const amount = unit === 'run' || unit === 'output' ? formatUsd(price) : formatRate(price);
+  return `${amount} / ${unit}${cap === undefined ? '' : `, each input at most ${seconds(cap)} seconds`}`;
 }
 
 function paramIndex(model: ModelDetail): Map<string, ModelParameter> {
@@ -419,13 +417,22 @@ function quoteAt(model: ModelDetail, params: Record<string, unknown>, context: Q
 export function quote(model: ModelDetail, params: Record<string, unknown>, context: QuoteContext = {}): PriceQuote {
   const percent = positive(model.discountPercent);
   const list = quoteAt(model, params, context, 1);
-  if (percent === undefined || percent > 100) return list;
+  if (percent === undefined || percent > 100) return inUnitQuote(list);
   const offer = quoteAt(model, params, context, 1 - percent / 100);
-  if (list.amount === undefined || list.amount === 0 || offer.amount === undefined) return { ...offer, discountPercent: percent };
-  return { ...offer, discountPercent: percent, listAmount: list.amount, listLabel: list.label };
+  if (list.amount === undefined || list.amount === 0 || offer.amount === undefined) return inUnitQuote({ ...offer, discountPercent: percent });
+  return inUnitQuote({ ...offer, discountPercent: percent, listAmount: list.amount, listLabel: list.label });
 }
 
-// The words Wiro-MCP writes after a price, and the method they stand for.
+/** Wiro's own notes, with their dollar amounts in the panel's unit. */
+function inUnitQuote(result: PriceQuote): PriceQuote {
+  return {
+    ...result,
+    note: inUnit(result.note),
+    ...(result.options ? { options: result.options.map(option => ({ ...option, note: inUnit(option.note) })) } : {}),
+  };
+}
+
+// The words the price line writes after a price, and the method they stand for.
 const SUMMARY_METHODS: Array<[RegExp, string]> = [
   [/^per run\b/i, 'per-run'],
   [/^per output file\b/i, 'per-output-file'],
@@ -436,8 +443,8 @@ const SUMMARY_METHODS: Array<[RegExp, string]> = [
 ];
 
 /**
- * Without price rows: the price summary from search_models or get_model_schema
- * (Wiro-MCP formatPricing), and the notes of the model's rows.
+ * Without price rows: the model's price line (wiro/pricing-text.ts
+ * formatPricing), and the notes of the model's rows.
  */
 export function summaryQuote(model: ModelSummary & { pricingNotes?: string[] }, params: Record<string, unknown> = {}, context: QuoteContext = {}, scale = 1): PriceQuote {
   const text = (model.pricing ?? '').replace(/\s+/g, ' ').trim();
@@ -471,7 +478,7 @@ export function summaryQuote(model: ModelSummary & { pricingNotes?: string[] }, 
   }
   const rate = /^\$([0-9.]+(?:e-?\d+)?) per second of run time/i.exec(text);
   if (rate) {
-    const perSecond = formatUsd(usd(rate[1]));
+    const perSecond = formatRate(usd(rate[1]));
     return estimate !== undefined
       ? { amount: estimate, approximate: true, label: `about ${formatUsd(estimate)}`, note: `Your request will cost ${perSecond} per second, about ${formatUsd(estimate)} in total. ${VARIES}` }
       : { approximate: true, label: `${perSecond} / second`, note: `Your request will cost ${perSecond} per second. ${VARIES}` };
@@ -510,8 +517,8 @@ function perSecondRange(low: number, high: number, unit: string, text: string, p
   const item = media === 'audio' ? 'audio clip' : 'video';
   const length = input ? context.mediaSeconds : durationParam(params);
   const caps = input ? inputCaps(text) : { seconds: [] };
-  const rates = `From ${formatUsd(low)} to ${formatUsd(high)} per ${unit}, depending on the settings.${caps.sentence ? ` ${caps.sentence}` : ''}`;
-  const perSecond = `from ${formatUsd(low)} / ${media} second`;
+  const rates = `From ${formatRate(low)} to ${formatRate(high)} per ${unit}, depending on the settings.${caps.sentence ? ` ${caps.sentence}` : ''}`;
+  const perSecond = `from ${formatRate(low)} / ${media} second`;
   if (length === undefined) return { approximate: true, label: perSecond, note: onlyNote ?? rates };
   if (caps.seconds.some(cap => length > cap)) {
     // The amount is the least the run can cost, for the balance check.
@@ -522,7 +529,7 @@ function perSecondRange(low: number, high: number, unit: string, text: string, p
   return { amount: from, approximate: true, label: `from ${formatUsd(from)}`, note: onlyNote ?? `From ${formatUsd(from)} to ${formatUsd(high * length)} for ${what}, depending on the settings.` };
 }
 
-/** The caps on each input that get_model_schema names after a price per second of input audio or video. */
+/** The caps on each input that the price line names after a price per second of input audio or video. */
 function inputCaps(text: string): { seconds: number[]; sentence?: string } {
   const match = /\b(?:Each input|With some settings each input) counts at most ([0-9.]+(?: or [0-9.]+)*) seconds(?:, depending on the settings)?\./i.exec(text);
   if (!match) return { seconds: [] };

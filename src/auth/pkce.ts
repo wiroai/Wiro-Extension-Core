@@ -1,4 +1,4 @@
-// PKCE (RFC 7636) with S256, the only method mcp.wiro.ai accepts.
+// PKCE (RFC 7636) with S256, the only method Wiro's sign-in server accepts.
 
 const VERIFIER_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
 

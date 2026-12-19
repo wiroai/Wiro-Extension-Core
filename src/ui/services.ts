@@ -1,8 +1,8 @@
 import { DEFAULT_CONFIG, type WiroConfig } from '../config.js';
 import type { Platform } from '../platform.js';
 import { OAuth } from '../auth/oauth.js';
-import { McpClient } from '../mcp/client.js';
 import { WiroApi } from '../wiro/api.js';
+import { WiroClient } from '../wiro/client.js';
 import { ModelDirectory } from '../catalog/models.js';
 import { loadCatalog, type Catalog } from '../catalog/catalog.js';
 import type { HistoryEntry, TrayItem } from '../types.js';
@@ -18,7 +18,7 @@ export interface Services {
 
 export function createServices(platform: Platform, config: WiroConfig = DEFAULT_CONFIG): Services {
   const oauth = new OAuth(platform, config);
-  const api = new WiroApi(new McpClient(config.mcpUrl, oauth));
+  const api = new WiroApi(new WiroClient(config, platform, oauth));
   let catalog: Promise<Catalog> | undefined;
   return {
     platform,

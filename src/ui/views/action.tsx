@@ -6,11 +6,12 @@ import { actionInput, actionTitle } from '../../catalog/catalog.js';
 import type { SortOrder } from '../../catalog/models.js';
 import { acceptsInput, buildParams, fileFieldPositions, missingInputs, orderedFileSlots, slotsFor, withDefaults, type CommonValues, type InputFit } from '../../gateway/gateway.js';
 import { formatUsd, quote } from '../../pricing/price.js';
+import { formatBalance } from '../../pricing/money.js';
 import type { Account, Job, MediaKind, ModelDetail, ModelSummary, TaskResult, TrayItem } from '../../types.js';
 import { CommonFields, SpecificFields } from '../components/fields.js';
-import { Icon, InputCard, ModelButton, ModelRow, Outputs, PriceBox, RefusalBox, saveFile } from '../components/common.js';
-import { WiroToolError } from '../../wiro/api.js';
-import type { ControlsRefusal } from '../../wiro/refusal.js';
+import { Icon, InputCard, ModelButton, ModelRow, Outputs, PriceBox, RefusalBox, ReportButton, saveFile } from '../components/common.js';
+import { WiroError } from '../../wiro/client.js';
+import type { Refusal } from '../../wiro/refusal.js';
 
 type Phase = 'form' | 'running' | 'done' | 'failed';
 
@@ -30,9 +31,12 @@ export function ActionView(props: {
   onBack: () => void;
   onError: (error: unknown) => void;
   onBalanceChange: () => void;
+  /** Set in a store build: credits are bought in the app. */
+  onGetCredits?: () => void;
 }) {
   const { services, job, action } = props;
   const { platform, api, directory, config } = services;
+  const store = Boolean(platform.store);
   const input = actionInput(action);
   const actionKey = `${action.kind}:${action.id}`;
 
@@ -50,7 +54,7 @@ export function ActionView(props: {
   const [progress, setProgress] = useState<TaskResult>();
   const [result, setResult] = useState<TaskResult>();
   const [message, setMessage] = useState<string>();
-  const [refusal, setRefusal] = useState<ControlsRefusal>();
+  const [refusal, setRefusal] = useState<Refusal>();
   const [mediaSeconds, setMediaSeconds] = useState<number>();
   const [tray, setTray] = useState<TrayItem[]>([]);
   const [startedAt, setStartedAt] = useState(0);
@@ -168,6 +172,7 @@ export function ActionView(props: {
         await rememberModel(platform, actionKey, detail.slug);
         await addHistory(platform, {
           id: final.task.id ?? final.task.token ?? String(Date.now()),
+          ...(final.task.id ? { taskId: final.task.id } : {}),
           model: detail.slug,
           modelTitle: detail.title,
           actionLabel: title,
@@ -186,24 +191,25 @@ export function ActionView(props: {
         return;
       }
       setPhase('failed');
-      setMessage(error instanceof Error ? error.message : String(error));
-      // A Model Access rule or a spend limit: shown once, here, with the page that changes it.
-      if (error instanceof WiroToolError && error.refusal) {
+      // A refusal (a Model Access rule, a spend limit, the balance): shown once, here, with what changes it.
+      if (error instanceof WiroError && error.refusal) {
         setRefusal(error.refusal);
         return;
       }
+      // A read key: the panel offers another project at the top.
+      if (!(error instanceof WiroError && error.readAccess)) setMessage(error instanceof Error ? error.message : String(error));
       props.onError(error);
     }
   }
 
   async function cancel() {
-    const token = progress?.task.token;
+    const task = progress?.task;
     abort.current?.abort();
-    if (token) {
+    if (task?.id || task?.token) {
       try {
-        await api.cancelTask(token);
+        await api.cancelTask(task);
       } catch {
-        // It may have finished already; History shows the result.
+        // It may have started or finished already; History shows the result.
       }
     }
     setPhase('form');
@@ -277,8 +283,9 @@ export function ActionView(props: {
         <div class="box ok">Done{typeof charged === 'number' ? ` · charged ${formatUsd(charged)}` : ''}</div>
         <div class="btnrow">
           <button class="btn sm" onClick={() => setPhase('form')}>Run again</button>
-          <button class="btn sm" onClick={() => platform.openTab(`${config.site}/panel/task-history`)}>Task history <Icon.external /></button>
+          {!store && <button class="btn sm" onClick={() => platform.openTab(`${config.site}/panel/task-history`)}>Task history <Icon.external /></button>}
         </div>
+        {result.task.id && <ReportButton key={result.task.id} api={api} taskId={result.task.id} />}
       </>
     );
   }
@@ -288,7 +295,7 @@ export function ActionView(props: {
       <button class="back" onClick={props.onBack}>← Home</button>
       <div class="title">{title}</div>
       {job.kind !== 'page' || input === 'url' ? <InputCard job={job} /> : null}
-      {phase === 'failed' && refusal && <RefusalBox refusal={refusal} site={config.site} openTab={url => platform.openTab(url)} />}
+      {phase === 'failed' && refusal && <RefusalBox refusal={refusal} site={config.site} openTab={url => platform.openTab(url)} onGetCredits={props.onGetCredits} />}
       {phase === 'failed' && !refusal && message && <div class="box err">{message}</div>}
       <div class="fld">
         <div class="l">Model <em>{action.categories.join(' + ')}{models ? ` · ${models.length} models` : ''}</em></div>
@@ -322,17 +329,17 @@ export function ActionView(props: {
           {missing.length > 0 && <div class="box warn">Fill in: {missing.map(param => param.label).join(', ')}.</div>}
           {tooLow && (
             <div class="box warn">
-              <span>Your Wiro balance is ${balance?.toFixed(2)} and this run costs {payLabel}.</span>
-              {/* The Mac App Store version may not point to a purchase outside the app (App Store guideline 3.1.3(f)). */}
-              {platform.name !== 'safari' && (
-                <button class="btn sm" onClick={() => platform.openTab(`${config.site}/panel/wallet/deposit/credit-card`)}>Add funds on wiro.ai <Icon.external /></button>
-              )}
+              <span>Your {store ? '' : 'Wiro '}balance is {formatBalance(balance ?? 0)} and this run costs {payLabel}.</span>
+              {/* A store build sells credits in the app and may not point to a purchase outside it (App Store guideline 3.1.1). */}
+              {props.onGetCredits
+                ? <button class="btn sm" onClick={props.onGetCredits}>Get credits</button>
+                : !store && <button class="btn sm" onClick={() => platform.openTab(`${config.site}/panel/wallet/deposit/credit-card`)}>Add funds on wiro.ai <Icon.external /></button>}
             </div>
           )}
           <button class="btn pri wide" disabled={missing.length > 0 || tooLow} onClick={run}>
             {title} · {payLabel}
           </button>
-          <p class="fine">Paid from your Wiro wallet. Failed runs are not charged.</p>
+          <p class="fine">{store ? 'Paid with your Wiro credits.' : 'Paid from your Wiro wallet.'} Failed runs are not charged.</p>
         </>
       )}
     </>

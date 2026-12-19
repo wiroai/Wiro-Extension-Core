@@ -163,6 +163,8 @@ details.more-settings .fields { display: grid; gap: 10px; }
 .step { display: flex; gap: 9px; align-items: center; font-size: 13px; }
 .step .dot { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--border-med); display: grid; place-items: center; font-size: 11px; flex: none; }
 .step.done .dot { background: var(--green-bg); color: var(--green-text); border-color: transparent; }
+.step .btn { margin-left: auto; }
+.report { padding: 10px 12px; display: grid; gap: 8px; }
 .signin { align-items: center; text-align: center; padding-top: 48px; gap: 14px; }
 .signin img { width: 56px; height: 56px; border-radius: 14px; }
 .signin h3 { margin: 0; font-size: 18px; }

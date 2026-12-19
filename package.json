@@ -1,9 +1,9 @@
 {
   "name": "@wiro-ai/extension-core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Shared core of the Wiro AI browser extensions: sign-in, Wiro MCP client, action catalog, pricing and the side panel UI.",
+  "description": "Shared core of the Wiro AI browser extensions: sign-in, Wiro API client, action catalog, pricing and the side panel UI.",
   "license": "MIT",
   "scripts": {
     "typecheck": "tsc --noEmit",

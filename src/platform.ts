@@ -11,6 +11,19 @@ export interface KeyValueStore {
 
 export type BrowserName = 'chrome' | 'firefox' | 'safari';
 
+/** The answer of Apps/Iap/Products, passed to the app as it came. */
+export interface StoreOffer {
+  [key: string]: unknown;
+}
+
+/** A purchase the app made in the App Store that Wiro has not confirmed yet. */
+export interface StorePurchase {
+  transactionId: string;
+  productId: string;
+  signedTransaction: string;
+  purchaseDate?: number;
+}
+
 export interface Platform {
   name: BrowserName;
   /** The extension version from the manifest. */
@@ -19,10 +32,14 @@ export interface Platform {
   storage: KeyValueStore;
   /** Lives while the browser runs: the item the user just right-clicked. */
   session: KeyValueStore;
+  /**
+   * This build's OAuth client at Wiro, fixed per store build:
+   * wiro-extension-chrome, -edge, -opera, -whale, -firefox or -safari. Wiro
+   * knows each one's redirect address and the name on its consent page.
+   */
+  clientId: string;
   /** The OAuth redirect URI this browser can catch. */
   redirectUri(): string;
-  /** Shown on the Wiro consent page and in Connected apps. */
-  clientName: string;
   /**
    * Opens the sign-in window at `url` and resolves with the URL the
    * authorization server redirected to (it carries the code). Resolves with
@@ -41,4 +58,28 @@ export interface Platform {
     granted(): Promise<boolean>;
     request(): Promise<boolean>;
   };
+  /**
+   * A build sold through an app store (Safari, through the Wiro AI app on the
+   * Mac App Store). The panel then shows Wiro credit as credits, sells it
+   * through the app, and links to no page on wiro.ai where it could be bought.
+   */
+  store?: {
+    /** Opens the Wiro AI app's purchase window with this offer. */
+    openPaywall(offer: StoreOffer): Promise<void>;
+    /** Purchases the app made that Wiro has not confirmed yet. */
+    pending(): Promise<StorePurchase[]>;
+    /** Tells the app Wiro answered finish: true for these, so it finishes them. */
+    finish(transactionIds: string[]): Promise<void>;
+    /**
+     * The sign-in ended (sign-out, or Wiro ended it): the app forgets the offer
+     * it saved, so its window no longer sells for that account. Never waited
+     * on; a failure is ignored.
+     */
+    signedOut?(): Promise<void>;
+  };
+}
+
+/** The browser part of `x-wiro-client`: the client id without its prefix ("chrome", "edge", "safari"). */
+export function clientBrowser(platform: Pick<Platform, 'clientId'>): string {
+  return platform.clientId.replace(/^wiro-extension-/, '');
 }

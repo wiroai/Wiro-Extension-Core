@@ -4,7 +4,7 @@
 
 # Wiro Extension Core: Shared Code of the Wiro AI Browser Extensions
 
-Sign-in, the Wiro MCP client, the right-click action catalog, the model gateway, pricing and the panel UI, shared by the Wiro AI extensions for Chrome, Edge, Opera, Whale, Firefox and Safari.
+Sign-in, the Wiro API client, the right-click action catalog, the model gateway, pricing and the panel UI, shared by the Wiro AI extensions for Chrome, Edge, Opera, Whale, Firefox and Safari.
 
 **[Install Chrome Extension](https://chromewebstore.google.com/detail/wiro-ai-tools-for-images/cehkhdmppbnfeahegjjkdhangjelehab)** · **[Install Edge Add-on](https://microsoftedge.microsoft.com/addons/detail/wiro-ai-tools-for-images/obkibkhehpojlejdoinhlmoofalgaddg)** · **[Install Firefox Add-on](https://addons.mozilla.org/firefox/addon/wiro-ai/)** · **[Install on Naver Whale](https://store.whale.naver.com/detail/elgobhnkemhlhfakdmpijbknhehnkgle)**
 
@@ -51,11 +51,11 @@ Install Wiro AI from the [Chrome Web Store](https://chromewebstore.google.com/de
 
 ## What is inside
 
-- `src/auth`: sign-in with a Wiro account through the OAuth 2.1 server at `mcp.wiro.ai` (PKCE, refresh, revoke). No API key in the browser.
-- `src/mcp`, `src/wiro`: a small client for the stateless MCP endpoint `https://mcp.wiro.ai/v1` and the Wiro tools the extension uses.
+- `src/auth`: sign-in with a Wiro account through Wiro's OAuth 2.1 server at `api.wiro.ai` (PKCE, refresh, revoke). No API key in the browser.
+- `src/wiro`: a small client for the Wiro API (`https://api.wiro.ai/v1`): models, runs, tasks, the wallet, Studio and result reports.
 - `src/catalog`: the right-click actions. Every action points at Wiro model categories, never at fixed models, and the models come live from each category. The extension ships with a built-in action list and uses the one on wiro.ai when that loads.
 - `src/gateway`: maps one set of inputs (the clicked file, the prompt, length, quality, shape) onto each model's own parameter names, so every model in a category works with the same panel.
-- `src/pricing`: the price on the run button, worked out from the model's price rows the way Wiro bills a run, or from its price summary.
+- `src/pricing`: the price on the run button, worked out from the model's price rows the way Wiro bills a run, or from its price summary. A build sold through an app store shows prices and the balance in Wiro credits (1 credit = $0.01).
 - `src/ui`: the panel (Preact). The browser repos show it in a side panel, a sidebar, a popup or a tab.
 - `src/platform.ts`: the interface each browser implements.
 
@@ -65,7 +65,7 @@ Install Wiro AI from the [Chrome Web Store](https://chromewebstore.google.com/de
 2. The action's categories load their models live from Wiro, sorted by price, popularity or date.
 3. The gateway fills the chosen model's parameters from the shared inputs and asks only for what is still missing.
 4. The panel shows the price for the settings chosen, before the run.
-5. The run goes through the Wiro MCP server; the panel follows it and shows the result, which you can download, copy or keep in the tray.
+5. The run goes straight to the Wiro API, once; the panel follows the task until it ends and shows the result, which you can download, copy, keep in the tray or report to Wiro.
 
 ## Platform adapter
 
@@ -77,7 +77,8 @@ A browser repo implements `Platform` from `src/platform.ts`:
 | `redirectUri()` | the OAuth redirect address this browser can catch |
 | `launchAuth(url)` | opens the sign-in window and returns the address the server redirected to; Safari finishes the sign-in in a tab instead |
 | `openTab(url)` | opens a link in a new tab |
-| `name`, `version`, `clientName` | the browser, the extension version and the name shown on the Wiro consent page |
+| `name`, `version`, `clientId` | the browser, the extension version and the build's OAuth client id; Wiro shows the build's name on its consent page |
+| `store` | optional: the app's in-app purchases, for a build sold through an app store. The panel then counts in Wiro credits and sells them in the app |
 
 ## Development
 
@@ -89,7 +90,7 @@ npm test
 npm run typecheck
 ```
 
-`test/harness/` renders the panel in headless Chrome against a local stand-in for the Wiro MCP server, using Wiro's public model catalog, and saves a screenshot per step. Usage is at the top of `drive.mjs` and `mock-mcp.mjs`.
+`test/harness/` renders the panel in Playwright's headless Chromium shell against a local stand-in for the Wiro API, using Wiro's public model catalog, and saves a screenshot per step. Usage is at the top of `drive.mjs` and `mock-api.mjs`.
 
 ## More from Wiro AI
 

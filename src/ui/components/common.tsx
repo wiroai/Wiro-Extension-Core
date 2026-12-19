@@ -2,7 +2,10 @@ import { useState } from 'preact/hooks';
 import type { Account, Job, ModelSummary, TaskOutput } from '../../types.js';
 import { shortPricing } from '../../pricing/price.js';
 import type { PriceQuote } from '../../pricing/price.js';
-import type { ControlsRefusal } from '../../wiro/refusal.js';
+import { formatBalance, inUnit } from '../../pricing/money.js';
+import { REPORT_NOTE_MAX, REPORT_REASONS, type ReportReason, type WiroApi } from '../../wiro/api.js';
+import { READ_ACCESS_LINE } from '../../wiro/client.js';
+import { ADD_FUNDS_PATH, type Refusal } from '../../wiro/refusal.js';
 
 export const Icon = {
   dots: () => <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>,
@@ -43,7 +46,17 @@ export function fileNameOf(url?: string): string {
   }
 }
 
-export function Header(props: { account?: Account | null; onHistory: () => void; onTray: () => void; onAccount: () => void; onSignOut: () => void; onHome: () => void }) {
+export function Header(props: {
+  account?: Account | null;
+  /** A build sold through an app store: credits, bought in the app, and no account page on wiro.ai. */
+  store?: boolean;
+  onHistory: () => void;
+  onTray: () => void;
+  onAccount: () => void;
+  onGetCredits?: () => void;
+  onSignOut: () => void;
+  onHome: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const balance = props.account?.balance?.totalUsd;
   const workspace = props.account?.workspace;
@@ -51,14 +64,16 @@ export function Header(props: { account?: Account | null; onHistory: () => void;
   return (
     <div class="top">
       <button class="back" style="font-weight:550;color:var(--ink)" onClick={props.onHome} title="Home">{name}</button>
-      {typeof balance === 'number' && <span class={`bal${balance < 1 ? ' low' : ''}`} title="Wiro wallet balance">${balance.toFixed(2)}</span>}
+      {typeof balance === 'number' && <span class={`bal${balance < 1 ? ' low' : ''}`} title={props.store ? 'Wiro credit balance' : 'Wiro wallet balance'}>{formatBalance(balance)}</span>}
       <button class="icon-btn" aria-label="Menu" onClick={() => setOpen(!open)}><Icon.dots /></button>
       {open && (
         <div class="menu-pop" onClick={() => setOpen(false)}>
           <button onClick={props.onHistory}>History</button>
           <button onClick={props.onTray}>Tray</button>
-          {/* Opens the account page on wiro.ai, where the account can also be deleted (App Store guideline 5.1.1(v)). */}
-          <button onClick={props.onAccount}>Account and deletion</button>
+          {props.onGetCredits && <button onClick={props.onGetCredits}>Get credits</button>}
+          {/* The account can be deleted from here (App Store guideline 5.1.1(v)): on wiro.ai's account page, or in a
+              store build on wiro.ai's deletion page, which links to no purchase. */}
+          <button onClick={props.onAccount}>{props.store ? 'Delete account' : 'Account and deletion'}</button>
           <button onClick={props.onSignOut}>Sign out</button>
         </div>
       )}
@@ -120,7 +135,7 @@ export function ModelRow({ model, selected, note, onPick }: { model: ModelSummar
       <span class="mi">{modelInitials(model.slug)}</span>
       <span class="n">{model.slug}</span>
       <span class="o">{note && `${note} · `}<OfferBadge percent={model.discountPercent} />{model.title}</span>
-      <span class="pr" title={model.pricing}>{shortPricing(model)}</span>
+      <span class="pr" title={inUnit(model.pricing)}>{shortPricing(model)}</span>
     </button>
   );
 }
@@ -161,15 +176,90 @@ export function PriceBox({ quote }: { quote: PriceQuote }) {
 }
 
 /**
- * Work that a Model Access rule or a spend limit stopped: Wiro's sentence, who
- * can change it, and a button to the page on wiro.ai that shows it.
+ * Work that Wiro refused before it started: Wiro's sentence, what can change it,
+ * and a button for that: the page on wiro.ai that shows the rule or the limit,
+ * or adding funds. A store build shows its own words, offers credits from the
+ * store and links to no page on wiro.ai.
  */
-export function RefusalBox({ refusal, site, openTab }: { refusal: ControlsRefusal; site: string; openTab: (url: string) => void }) {
+export function RefusalBox({ refusal, site, openTab, onGetCredits }: {
+  refusal: Refusal;
+  site: string;
+  openTab: (url: string) => void;
+  /** Set in a store build: credits are bought in the app. */
+  onGetCredits?: () => void;
+}) {
+  const store = Boolean(onGetCredits);
+  const words = store && refusal.store ? refusal.store : refusal;
+  const { action } = refusal;
   return (
     <div class="box err" role="alert">
-      <span>{refusal.message}</span>
-      <span>{refusal.help}</span>
-      <button class="btn sm" onClick={() => openTab(`${site}${refusal.path}`)}>{refusal.label} <Icon.external /></button>
+      <span>{inUnit(words.message)}</span>
+      <span>{inUnit(words.help)}</span>
+      {action.kind === 'funds' && (store
+        ? <button class="btn sm" onClick={onGetCredits}>Get credits</button>
+        : <button class="btn sm" onClick={() => openTab(`${site}${ADD_FUNDS_PATH}`)}>Add funds on wiro.ai <Icon.external /></button>)}
+      {action.kind === 'page' && !store && <button class="btn sm" onClick={() => openTab(`${site}${action.path}`)}>{action.label} <Icon.external /></button>}
+    </div>
+  );
+}
+
+/** The project picked at sign-in has a read key: another project can run models. */
+export function ReadAccessBox({ onSwitch }: { onSwitch: () => void }) {
+  return (
+    <div class="box err" role="alert">
+      <span>{READ_ACCESS_LINE}</span>
+      <button class="btn sm" onClick={onSwitch}>Sign in with another project</button>
+    </div>
+  );
+}
+
+const REASON_LABELS: Record<ReportReason, string> = {
+  'Harmful or offensive': 'Harmful or offensive',
+  'Mature Content': 'Mature content',
+  'This uses my art': 'This uses my art',
+  'Does not work': 'Does not work',
+  Other: 'Other',
+};
+
+/** Reports a result to Wiro's team: a reason and a few words. */
+export function ReportButton({ api, taskId }: { api: WiroApi; taskId: string }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState<ReportReason>(REPORT_REASONS[0]);
+  const [description, setDescription] = useState('');
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState<string>();
+
+  async function send() {
+    setSending(true);
+    setError(undefined);
+    try {
+      await api.reportResult({ taskId, reason, description: description.trim() });
+      setSent(true);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  if (sent) return <p class="fine">Thanks. Wiro's team reviews every report.</p>;
+  if (!open) return <button class="btn xs" onClick={() => setOpen(true)}>Report</button>;
+  return (
+    <div class="card report">
+      <div class="fld">
+        <div class="l">Report this result</div>
+        <select value={reason} onChange={event => setReason((event.currentTarget as HTMLSelectElement).value as ReportReason)}>
+          {REPORT_REASONS.map(item => <option value={item}>{REASON_LABELS[item]}</option>)}
+        </select>
+        <textarea placeholder="What is wrong with it?" maxLength={REPORT_NOTE_MAX} value={description}
+          onInput={event => setDescription((event.currentTarget as HTMLTextAreaElement).value)} />
+      </div>
+      {error && <div class="box err">{error}</div>}
+      <div class="btnrow">
+        <button class="btn sm" onClick={() => setOpen(false)}>Cancel</button>
+        <button class="btn pri sm" disabled={sending || !description.trim()} onClick={send}>{sending ? 'Sending…' : 'Send report'}</button>
+      </div>
     </div>
   );
 }

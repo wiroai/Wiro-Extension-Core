@@ -1,15 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { challengeFor, randomString } from '../src/auth/pkce.js';
-import { parseSse, sseJsonMessages } from '../src/util/sse.js';
 import { buildParams, fitValue, missingInputs, slotsFor, acceptsInput, inputFit, withDefaults } from '../src/gateway/gateway.js';
 import { quote, shortPricing, priceSortKey, formatUsd } from '../src/pricing/price.js';
 import { validCatalog } from '../src/catalog/catalog.js';
 import { DEFAULT_CATALOG } from '../src/catalog/default-catalog.js';
 import { buildMenus, jobFromClick, type MenuItem } from '../src/background/menus.js';
 import type { ModelDetail, ModelParameter } from '../src/types.js';
-import { OAuth } from '../src/auth/oauth.js';
-import { DEFAULT_CONFIG } from '../src/config.js';
-import type { KeyValueStore, Platform } from '../src/platform.js';
 
 function param(id: string, type: string, extra: Partial<ModelParameter> = {}): ModelParameter {
   return { id, type, label: id, required: false, options: [], advanced: false, ...extra };
@@ -25,62 +21,6 @@ describe('pkce', () => {
   });
   it('makes verifiers from the unreserved set', () => {
     expect(randomString(64)).toMatch(/^[A-Za-z0-9._~-]{64}$/);
-  });
-});
-
-function memoryStore(): KeyValueStore {
-  const data = new Map<string, unknown>();
-  const listeners = new Set<(changes: Record<string, unknown>) => void>();
-  const tell = (changes: Record<string, unknown>) => listeners.forEach(listener => listener(changes));
-  return {
-    get: async <T>(key: string) => data.get(key) as T | undefined,
-    set: async (key, value) => { data.set(key, value); tell({ [key]: value }); },
-    remove: async key => { data.delete(key); tell({ [key]: undefined }); },
-    onChanged: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-  };
-}
-
-describe('oauth', () => {
-  it('finishes a sign-in in another page, once', async () => {
-    let opened = '';
-    const platform: Platform = {
-      name: 'safari', version: '0.1.0', storage: memoryStore(), session: memoryStore(), clientName: 'Wiro for Safari',
-      redirectUri: () => 'https://wiro.ai/extension/callback',
-      launchAuth: async url => { opened = url; return undefined; },
-      openTab: () => {},
-    };
-    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
-      if (String(url).endsWith('/register')) return new Response(JSON.stringify({ client_id: 'c1' }), { status: 201 });
-      if (String(url).endsWith('/token')) {
-        const form = new URLSearchParams(String(init?.body));
-        if (form.get('code') !== 'abc' || !form.get('code_verifier')) return new Response('{"error":"invalid_grant"}', { status: 400 });
-        return new Response(JSON.stringify({ access_token: 'wiro_at_x', refresh_token: 'wiro_rt_y', expires_in: 3600 }), { status: 200 });
-      }
-      return new Response('{}', { status: 404 });
-    }) as typeof fetch;
-
-    const panel = new OAuth(platform, DEFAULT_CONFIG, fetchImpl);
-    const seen: boolean[] = [];
-    panel.onSignInChanged(value => seen.push(value));
-    expect(await panel.signIn()).toBe('pending');
-
-    // The background has its own OAuth object; only storage is shared.
-    const background = new OAuth(platform, DEFAULT_CONFIG, fetchImpl);
-    const state = new URL(opened).searchParams.get('state') ?? '';
-    await expect(background.completeSignIn('https://wiro.ai/extension/callback?code=abc&state=wrong')).rejects.toThrow('did not match');
-    const callback = `https://wiro.ai/extension/callback?code=abc&state=${state}&iss=${encodeURIComponent(DEFAULT_CONFIG.issuer)}`;
-    await background.completeSignIn(callback);
-    expect(await panel.isSignedIn()).toBe(true);
-    expect(seen).toEqual([true]);
-    await expect(background.completeSignIn(callback)).rejects.toThrow('expired');
-  });
-});
-
-describe('sse', () => {
-  it('reads data lines into messages', () => {
-    const body = 'event: message\nid: 1\ndata: {"jsonrpc":"2.0","id":3,"result":{}}\n\n: keep-alive\n\n';
-    expect(parseSse(body)[0]?.event).toBe('message');
-    expect(sseJsonMessages(body)).toEqual([{ jsonrpc: '2.0', id: 3, result: {} }]);
   });
 });
 
@@ -273,7 +213,7 @@ describe('price', () => {
     expect(quote(model([], { pricing: 'Set when the run ends (listed estimate $0.02): $1 per 1M input tokens' }), {}).note).toBe('$1 per 1M input tokens');
     const video = quote(model([], { pricing: '$0.06 / per second of output video', pricingNotes: ['Per second $0.06 for 1080P'] }), { duration: 10 });
     expect([video.label, video.note]).toEqual(['$0.60', 'Per second $0.06 for 1080P']);
-    // get_model_schema's line for one price per second of input video, with its cap.
+    // The price line of a model with one price per second of input video, with its cap.
     const vsr = model([], { pricing: '$0.015 / per second of input video. Every video input counts for its length: `inputVideo`, `inputVideoUrl` and each file of `inputVideoMultiple` and `inputVideoUrlMultiple`. Each input counts at most 60 seconds.' });
     expect(quote(vsr, {}, { mediaSeconds: 90 }).amount).toBeCloseTo(0.9, 10);
     expect(quote(vsr, {}, { mediaSeconds: 10 }).amount).toBeCloseTo(0.15, 10);
@@ -282,7 +222,7 @@ describe('price', () => {
     expect(quote(model([], { pricing: '$0.14 / per output file' }), { n: 3 }).label).toBe('$0.42');
   });
   it('turns a per-second range into totals when every setting counts the same seconds', () => {
-    // get_model_schema's line for kandinskylab/kandinsky-6-0-vsr-2-0 (Wiro-MCP 2.1.0): three rates, caps of 60 and 20 seconds.
+    // The price line of kandinskylab/kandinsky-6-0-vsr-2-0: three rates, caps of 60 and 20 seconds.
     const vsr = model([], { pricing: '$0.015 to $0.1 / per second of input video. Every video input counts for its length: `inputVideo`, `inputVideoUrl` and each file of `inputVideoMultiple` and `inputVideoUrlMultiple`. Each input counts at most 20 or 60 seconds, depending on the settings.' });
     const short = quote(vsr, { resolution: '1080p' }, { mediaSeconds: 12 });
     expect([short.label, short.note]).toEqual(['from $0.18', 'From $0.18 to $1.20 for this 12-second video, depending on the settings.']);

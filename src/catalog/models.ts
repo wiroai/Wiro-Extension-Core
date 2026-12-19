@@ -84,8 +84,7 @@ export class ModelDirectory {
 
   /**
    * Checks the first models of a list against the input the action needs and
-   * reports each answer, a few at a time (the MCP endpoint allows 60 calls a
-   * minute per sign-in).
+   * reports each answer, a few at a time, so a list does not flood Wiro.
    */
   async checkInputs(models: ModelSummary[], input: MediaKind | 'text' | 'url', onResult: (slug: string, fit: InputFit) => void, limit = 12): Promise<void> {
     const queue = models.slice(0, limit);

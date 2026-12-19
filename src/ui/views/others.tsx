@@ -5,16 +5,23 @@ import { readHistory, readTray, removeFromTray } from '../services.js';
 import type { Catalog, CatalogAction } from '../../catalog/catalog.js';
 import { actionsFor } from '../../catalog/catalog.js';
 import type { AgentTurn, ContentKind, HistoryEntry, Job, TaskOutput, TrayItem } from '../../types.js';
-import { Icon, InputCard, Outputs, RefusalBox, fileNameOf, hostOf, modelInitials, saveFile } from '../components/common.js';
-import { WiroToolError } from '../../wiro/api.js';
-import type { ControlsRefusal } from '../../wiro/refusal.js';
+import { Icon, InputCard, Outputs, RefusalBox, ReportButton, fileNameOf, hostOf, modelInitials, saveFile } from '../components/common.js';
+import { formatUsd } from '../../pricing/price.js';
+import { credits } from '../../pricing/money.js';
+import { WiroError } from '../../wiro/client.js';
+import type { Refusal } from '../../wiro/refusal.js';
 import { MENU_TITLES } from '../../background/menus.js';
 
-export function SignInView(props: { services: Services; onSignedIn: () => void }) {
+export function SignInView(props: { services: Services; onSignedIn: () => void; autoStart?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState<string>();
   const inTab = props.services.platform.name === 'safari';
+  const store = Boolean(props.services.platform.store);
+  // Signing in with another project starts the sign-in at once.
+  useEffect(() => {
+    if (props.autoStart) void signIn();
+  }, []);
   async function signIn() {
     // Safari: ask for every website first, while still inside the click. That one
     // answer shows Wiro in the right-click menu everywhere and also covers the
@@ -37,7 +44,7 @@ export function SignInView(props: { services: Services; onSignedIn: () => void }
     <div class="signin wp" style="min-height:auto">
       <img src="icons/icon-128.png" alt="" />
       <h3>Sign in to Wiro</h3>
-      <p>Run Wiro AI models on images, videos, audio and text from any page. You see the price before each run, and runs are paid from your Wiro wallet.</p>
+      <p>Run Wiro AI models on images, videos, audio and text from any page. You see the price before each run, and runs are paid {store ? 'with your Wiro credits' : 'from your Wiro wallet'}.</p>
       <button class="btn pri wide" disabled={busy} onClick={signIn}>{busy ? 'Waiting for wiro.ai…' : waiting ? 'Open the sign-in again' : 'Sign in with Wiro'}</button>
       {waiting && <div class="box" style="width:100%">Finish signing in on the wiro.ai tab. The Wiro panel signs in by itself when you are done.</div>}
       {/* Safari shows Wiro's right-click items only on websites it may use, and needs wiro.ai to finish the sign-in. */}
@@ -159,7 +166,7 @@ export function TrayView(props: { services: Services; onUse: (job: Job) => void;
 }
 
 export function HistoryView(props: { services: Services; onBack: () => void }) {
-  const { platform, config } = props.services;
+  const { platform, config, api } = props.services;
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [open, setOpen] = useState<HistoryEntry>();
   useEffect(() => void readHistory(platform).then(setEntries), []);
@@ -172,6 +179,7 @@ export function HistoryView(props: { services: Services; onBack: () => void }) {
         <Outputs outputs={open.outputs} />
         <div class="meta"><span>{open.model}</span><span>{new Date(open.at).toLocaleString()}</span></div>
         {first?.url && <button class="btn pri sm" onClick={() => saveFile(first.url as string, first.name)}><Icon.download />Download</button>}
+        {open.taskId && <ReportButton key={open.taskId} api={api} taskId={open.taskId} />}
       </>
     );
   }
@@ -187,12 +195,12 @@ export function HistoryView(props: { services: Services; onBack: () => void }) {
             <button class="row" onClick={() => setOpen(entry)}>
               {thumb?.url ? <img src={thumb.url} alt="" style="width:28px;height:28px;border-radius:6px;object-fit:cover" /> : <span class="mi">{modelInitials(entry.model)}</span>}
               <span style="min-width:0"><div class="n">{entry.actionLabel ?? entry.model}</div><div class="o">{entry.model} · {new Date(entry.at).toLocaleDateString()}</div></span>
-              <span class="pr">{typeof entry.chargedUsd === 'number' ? `$${entry.chargedUsd.toFixed(entry.chargedUsd < 0.01 ? 4 : 2)}` : ''}</span>
+              <span class="pr">{typeof entry.chargedUsd === 'number' ? formatUsd(entry.chargedUsd) : ''}</span>
             </button>
           );
         })}
       </div>
-      <button class="btn sm" onClick={() => platform.openTab(`${config.site}/panel/task-history`)}>All runs on wiro.ai <Icon.external /></button>
+      {!platform.store && <button class="btn sm" onClick={() => platform.openTab(`${config.site}/panel/task-history`)}>All runs on wiro.ai <Icon.external /></button>}
     </>
   );
 }
@@ -200,8 +208,19 @@ export function HistoryView(props: { services: Services; onBack: () => void }) {
 const LENGTHS = ['30 s', '60 s', '90 s'];
 const FORMATS = ['9:16', '16:9', '1:1'];
 
-export function StudioView(props: { services: Services; job: Job; onBack: () => void; onError: (error: unknown) => void }) {
+/** Studio needs this much in the wallet to start a turn. */
+const STUDIO_MINIMUM_USD = 10;
+
+export function StudioView(props: {
+  services: Services;
+  job: Job;
+  onBack: () => void;
+  onError: (error: unknown) => void;
+  /** Set in a store build: credits are bought in the app. */
+  onGetCredits?: () => void;
+}) {
   const { api, platform, config } = props.services;
+  const store = Boolean(platform.store);
   const url = props.job.url ?? props.job.pageUrl ?? '';
   const [message, setMessage] = useState(`Generate a video of this website: ${url}`);
   const [length, setLength] = useState('60 s');
@@ -210,7 +229,7 @@ export function StudioView(props: { services: Services; job: Job; onBack: () => 
   const [turn, setTurn] = useState<AgentTurn>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const [refusal, setRefusal] = useState<ControlsRefusal>();
+  const [refusal, setRefusal] = useState<Refusal>();
 
   const base = message.trim();
   const fullMessage = `${/[.!?]$/.test(base) ? base : `${base}.`} Keep it about ${length.replace(' s', ' seconds')}, ${format} format${
@@ -228,10 +247,14 @@ export function StudioView(props: { services: Services; job: Job; onBack: () => 
         setTurn(current);
       }
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
-      // A Model Access rule or a spend limit: shown once, here, with the page that changes it.
-      if (failure instanceof WiroToolError && failure.refusal) setRefusal(failure.refusal);
-      else props.onError(failure);
+      // A refusal (a Model Access rule, a spend limit, the balance): shown once, here, with what changes it.
+      if (failure instanceof WiroError && failure.refusal) {
+        setRefusal(failure.refusal);
+        return;
+      }
+      // A read key: the panel offers another project at the top.
+      if (!(failure instanceof WiroError && failure.readAccess)) setError(failure instanceof Error ? failure.message : String(failure));
+      props.onError(failure);
     } finally {
       setBusy(false);
     }
@@ -259,14 +282,16 @@ export function StudioView(props: { services: Services; job: Job; onBack: () => 
               <div class={`step${run.state === 'completed' ? ' done' : ''}`}>
                 <span class="dot">{run.state === 'completed' ? '✓' : run.state === 'running' ? '…' : '×'}</span>
                 <span>{run.model ?? run.modelTitle ?? 'Model run'}</span>
+                {run.state === 'completed' && run.id && <ReportButton key={run.id} api={api} taskId={run.id} />}
               </div>
             ))}
           </div>
         )}
         {outputs.length > 0 && <Outputs outputs={outputs} />}
-        {refusal ? <RefusalBox refusal={refusal} site={config.site} openTab={link => platform.openTab(link)} /> : error && <div class="box err">{error}</div>}
+        {refusal ? <RefusalBox refusal={refusal} site={config.site} openTab={link => platform.openTab(link)} onGetCredits={props.onGetCredits} /> : error && <div class="box err">{error}</div>}
         <div class="btnrow">
-          <button class="btn sm" onClick={() => platform.openTab(`${config.site}/studio`)}>Open in Wiro Studio <Icon.external /></button>
+          {/* Studio on wiro.ai offers adding funds, which a store build may not point to. */}
+          {!store && <button class="btn sm" onClick={() => platform.openTab(`${config.site}/studio`)}>Open in Wiro Studio <Icon.external /></button>}
           {outputs[0]?.url && <button class="btn sm" onClick={() => saveFile(outputs[0]?.url as string, fileNameOf(outputs[0]?.url))}><Icon.download />Download</button>}
         </div>
         <p class="fine">The chat is also in Wiro Studio on wiro.ai.</p>
@@ -288,9 +313,9 @@ export function StudioView(props: { services: Services; job: Job; onBack: () => 
       <div class="fld"><div class="l">Extras</div><div class="chips">{Object.keys(extras).map(name => <button class="chip" aria-pressed={extras[name]} onClick={() => setExtras({ ...extras, [name]: !extras[name] })}>{name}</button>)}</div></div>
       <div class="price">
         <div class="row"><span>Price</span><strong style="font-size:14px">By what Studio runs</strong></div>
-        <p>Studio picks the models, makes AI clips and code-made scenes, then joins and captions them. It is billed after the turn and needs at least $10 in your wallet to start.</p>
+        <p>Studio picks the models, makes AI clips and code-made scenes, then joins and captions them. It is billed after the turn and needs at least {store ? credits(STUDIO_MINIMUM_USD, 'down') : `$${STUDIO_MINIMUM_USD}`} {store ? 'in your balance' : 'in your wallet'} to start.</p>
       </div>
-      {refusal ? <RefusalBox refusal={refusal} site={config.site} openTab={link => platform.openTab(link)} /> : error && <div class="box err">{error}</div>}
+      {refusal ? <RefusalBox refusal={refusal} site={config.site} openTab={link => platform.openTab(link)} onGetCredits={props.onGetCredits} /> : error && <div class="box err">{error}</div>}
       <button class="btn pri wide" disabled={busy || !message.trim()} onClick={send}>Send to Studio</button>
       <p class="fine">Every message is a new, billed Studio turn.</p>
     </>

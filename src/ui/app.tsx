@@ -8,7 +8,7 @@ import { buyCredits, settlePurchases } from '../wiro/store.js';
 import { findAction, type Catalog, type CatalogAction } from '../catalog/catalog.js';
 import { JOB_KEY, TRAY_ID, MORE_ID } from '../background/menus.js';
 import type { Account, Job } from '../types.js';
-import { addToTray, createServices, type Services } from './services.js';
+import { addToTray, createServices, forgetAccountWork, type Services } from './services.js';
 import { Header, ReadAccessBox } from './components/common.js';
 import { ActionView } from './views/action.js';
 import { HistoryView, HomeView, MoreView, SignInView, StudioView, TrayView } from './views/others.js';
@@ -150,7 +150,7 @@ function App({ services }: { services: Services }) {
       <Header account={account} store={Boolean(store)} onHome={home} onHistory={() => setRoute({ name: 'history' })} onTray={() => setRoute({ name: 'tray' })}
         onAccount={() => platform.openTab(store ? `${services.config.site}/auth/delete-account?store_client=ios` : `${services.config.site}/panel/account/detail`)}
         onGetCredits={getCredits}
-        onSignOut={async () => { await oauth.signOut(); setSignedIn(false); }} />
+        onSignOut={async () => { await oauth.signOut(); await forgetAccountWork(platform); setSignedIn(false); }} />
       {readAccess && <ReadAccessBox onSwitch={() => void switchProject()} />}
       {added && <div class="box ok" onClick={() => setAdded(undefined)}>{added}</div>}
       {notice && <div class="box err" onClick={() => setNotice(undefined)}>{notice}</div>}

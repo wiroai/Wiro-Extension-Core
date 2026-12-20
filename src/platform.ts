@@ -9,6 +9,8 @@ export interface KeyValueStore {
   onChanged(listener: (changes: Record<string, unknown>) => void): () => void;
 }
 
+import type { SafetyGate } from './safety/types.js';
+
 export type BrowserName = 'chrome' | 'firefox' | 'safari';
 
 /** The answer of Apps/Iap/Products, passed to the app as it came. */
@@ -58,6 +60,21 @@ export interface Platform {
     granted(): Promise<boolean>;
     request(): Promise<boolean>;
   };
+  /**
+   * The on-device content filter (Safari). Prompts, pictures and clips are
+   * checked before a run and results before they show; a refused run is never
+   * sent. With it, every model's own filter also runs at its strictest, and the
+   * settings that loosen it are not shown. Builds without it run as before.
+   */
+  safety?: SafetyGate;
+  /**
+   * Model categories this build never shows: their actions, "More actions"
+   * rows and models. The App Store build leaves out templates that change real
+   * people (effects, talking photos, try-on, face swap, voice clones).
+   */
+  hiddenCategories?: string[];
+  /** Models this build never lists, by a pattern on the slug, title and description (the App Store build: face swaps, lip sync and dubbing, motion transfer). */
+  hiddenModels?: RegExp;
   /**
    * A build sold through an app store (Safari, through the Wiro AI app on the
    * Mac App Store). The panel then shows Wiro credit as credits, sells it

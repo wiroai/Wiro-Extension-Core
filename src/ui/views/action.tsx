@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Services } from '../services.js';
-import { addHistory, addToTray, lastModel, readTray, rememberModel } from '../services.js';
+import { addHistory, addToTray, CONSENT_KEY, lastModel, readTray, rememberModel } from '../services.js';
 import type { CatalogAction } from '../../catalog/catalog.js';
 import { actionInput, actionTitle } from '../../catalog/catalog.js';
 import type { SortOrder } from '../../catalog/models.js';
@@ -9,9 +9,12 @@ import { formatUsd, quote } from '../../pricing/price.js';
 import { formatBalance } from '../../pricing/money.js';
 import type { Account, Job, MediaKind, ModelDetail, ModelSummary, TaskResult, TrayItem } from '../../types.js';
 import { CommonFields, SpecificFields } from '../components/fields.js';
-import { Icon, InputCard, ModelButton, ModelRow, Outputs, PriceBox, RefusalBox, ReportButton, saveFile } from '../components/common.js';
+import { ConsentCard, HiddenResults, Icon, InputCard, ModelButton, ModelRow, Outputs, PriceBox, RefusalBox, ReportButton, saveFile, useScreened } from '../components/common.js';
 import { WiroError } from '../../wiro/client.js';
 import type { Refusal } from '../../wiro/refusal.js';
+import { outputMode, runContent, runMode, screenReading, screenRun } from '../../safety/screen.js';
+import { pauseRefusal, requestRefusal, SAFETY_NOTE } from '../../safety/messages.js';
+import type { SafetyBlock } from '../../safety/types.js';
 
 type Phase = 'form' | 'running' | 'done' | 'failed';
 
@@ -57,6 +60,10 @@ export function ActionView(props: {
   const [refusal, setRefusal] = useState<Refusal>();
   const [mediaSeconds, setMediaSeconds] = useState<number>();
   const [tray, setTray] = useState<TrayItem[]>([]);
+  // The on-device filter (Safari): why it refused the last run, whether it asks for consent first, whether it is looking.
+  const [safetyBlock, setSafetyBlock] = useState<SafetyBlock>();
+  const [askConsent, setAskConsent] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [startedAt, setStartedAt] = useState(0);
   const [now, setNow] = useState(Date.now());
   const abort = useRef<AbortController | undefined>(undefined);
@@ -134,6 +141,7 @@ export function ActionView(props: {
   const tooLow = typeof balance === 'number' && payable !== undefined && balance < payable;
   const current = models?.find(model => model.slug === selected);
   const title = actionTitle(action);
+  const screened = useScreened(platform.safety, phase === 'done' ? result?.outputs : undefined, outputMode(action));
 
   // File fields other than the one the clicked item fills (a last frame, a second clip, a garment).
   const extraFileFields = useMemo(() => {
@@ -155,8 +163,49 @@ export function ActionView(props: {
     setValues({ ...values, files: { ...values.files, [kind]: list } });
   }
 
-  async function run() {
+  /** The on-device filter's look at the run (Safari). True when it may go. */
+  async function passesFilter(agreed: boolean): Promise<boolean> {
+    const safety = platform.safety;
+    if (!safety || !detail) return true;
+    setSafetyBlock(undefined);
+    setMessage(undefined);
+    setRefusal(undefined);
+    const paused = await safety.pausedFor();
+    if (paused > 0) {
+      setPhase('failed');
+      setMessage(pauseRefusal(paused));
+      return false;
+    }
+    const content = runContent(detail, params);
+    if (content.media.length > 0 && !agreed && !(await platform.storage.get(CONSENT_KEY))) {
+      setAskConsent(true);
+      return false;
+    }
+    setChecking(true);
+    try {
+      const mode = runMode(action, content);
+      const block = mode === 'read' ? await screenReading(safety, detail, content, job.text) : await screenRun(safety, detail, content, mode);
+      if (!block) return true;
+      setSafetyBlock(block);
+      if (block.category !== 'unchecked') {
+        const left = await safety.noteBlock();
+        if (left > 0) setMessage(pauseRefusal(left));
+      }
+      return false;
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function agree() {
+    await platform.storage.set(CONSENT_KEY, { at: Date.now() });
+    setAskConsent(false);
+    await run(true);
+  }
+
+  async function run(agreed = false) {
     if (!detail) return;
+    if (!(await passesFilter(agreed))) return;
     setPhase('running');
     setMessage(undefined);
     setRefusal(undefined);
@@ -179,6 +228,7 @@ export function ActionView(props: {
           outputs: final.outputs,
           chargedUsd: final.task.chargedUsd ?? final.task.costUsd ?? null,
           at: Date.now(),
+          ...(platform.safety ? { safetyMode: outputMode(action) } : {}),
         });
         props.onBalanceChange();
       } else {
@@ -269,11 +319,13 @@ export function ActionView(props: {
 
   if (phase === 'done' && result) {
     const charged = result.task.chargedUsd ?? result.task.costUsd;
-    const first = result.outputs.find(output => output.url);
+    // Only results the filter let through (Safari) show, save or copy.
+    const first = screened.shown.find(output => output.url);
     return (
       <>
         <div class="title">{title}</div>
-        <Outputs outputs={result.outputs} />
+        <HiddenResults screened={screened} />
+        {!screened.checking && (screened.shown.length > 0 || screened.hidden.length === 0) && <Outputs outputs={screened.shown} />}
         <div class="meta"><span>{detail?.slug}</span><span class="mono">{result.task.durationSeconds ? `${Math.round(result.task.durationSeconds)} s` : ''}</span></div>
         <div class="btnrow">
           {first?.url && <button class="btn pri sm" onClick={() => saveFile(first.url as string, first.name)}><Icon.download />Download</button>}
@@ -297,6 +349,9 @@ export function ActionView(props: {
       {job.kind !== 'page' || input === 'url' ? <InputCard job={job} /> : null}
       {phase === 'failed' && refusal && <RefusalBox refusal={refusal} site={config.site} openTab={url => platform.openTab(url)} onGetCredits={props.onGetCredits} />}
       {phase === 'failed' && !refusal && message && <div class="box err">{message}</div>}
+      {safetyBlock && <div class="box err">{requestRefusal(safetyBlock)}</div>}
+      {safetyBlock && message && phase !== 'failed' && <div class="box err">{message}</div>}
+      {askConsent && <ConsentCard onAgree={() => void agree()} onCancel={() => setAskConsent(false)} />}
       <div class="fld">
         <div class="l">Model <em>{action.categories.join(' + ')}{models ? ` · ${models.length} models` : ''}</em></div>
         <ModelButton model={current} onClick={() => setPicking(true)} hint={models ? 'No model yet' : 'Loading models…'} />
@@ -336,10 +391,10 @@ export function ActionView(props: {
                 : !store && <button class="btn sm" onClick={() => platform.openTab(`${config.site}/panel/wallet/deposit/credit-card`)}>Add funds on wiro.ai <Icon.external /></button>}
             </div>
           )}
-          <button class="btn pri wide" disabled={missing.length > 0 || tooLow} onClick={run}>
-            {title} · {payLabel}
+          <button class="btn pri wide" disabled={missing.length > 0 || tooLow || checking || askConsent} onClick={() => void run()}>
+            {checking ? 'Checking on your Mac…' : `${title} · ${payLabel}`}
           </button>
-          <p class="fine">{store ? 'Paid with your Wiro credits.' : 'Paid from your Wiro wallet.'} Failed runs are not charged.</p>
+          <p class="fine">{store ? 'Paid with your Wiro credits.' : 'Paid from your Wiro wallet.'} Failed runs are not charged.{platform.safety ? ` ${SAFETY_NOTE}` : ''}</p>
         </>
       )}
     </>

@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { Services } from '../services.js';
 import type { Platform } from '../../platform.js';
 import { readHistory, readTray, removeFromTray } from '../services.js';
 import type { Catalog, CatalogAction } from '../../catalog/catalog.js';
 import { actionsFor } from '../../catalog/catalog.js';
 import type { AgentTurn, ContentKind, HistoryEntry, Job, TaskOutput, TrayItem } from '../../types.js';
-import { Icon, InputCard, Outputs, RefusalBox, ReportButton, fileNameOf, hostOf, modelInitials, saveFile } from '../components/common.js';
+import { HiddenResults, Icon, InputCard, Outputs, RefusalBox, ReportButton, fileNameOf, hostOf, modelInitials, saveFile, useScreened } from '../components/common.js';
+import { pauseRefusal, requestRefusal } from '../../safety/messages.js';
 import { formatUsd } from '../../pricing/price.js';
 import { credits } from '../../pricing/money.js';
 import { WiroError } from '../../wiro/client.js';
@@ -48,7 +49,7 @@ export function SignInView(props: { services: Services; onSignedIn: () => void; 
       <button class="btn pri wide" disabled={busy} onClick={signIn}>{busy ? 'Waiting for wiro.ai…' : waiting ? 'Open the sign-in again' : 'Sign in with Wiro'}</button>
       {waiting && <div class="box" style="width:100%">Finish signing in on the wiro.ai tab. The Wiro panel signs in by itself when you are done.</div>}
       {/* Safari shows Wiro's right-click items only on websites it may use, and needs wiro.ai to finish the sign-in. */}
-      {inTab && <div class="box" style="width:100%">Safari asks whether Wiro AI may use websites. Choose <b>Always Allow on Every Website</b>: Wiro then shows in the right-click menu on every page, and the sign-in can finish.</div>}
+      {inTab && <div class="box" style="width:100%"><span>Safari asks whether Wiro AI may use websites. Choose <b>Always Allow on Every Website</b>: Wiro then shows in the right-click menu on every page, and the sign-in can finish.</span></div>}
       {error && <div class="box err" style="width:100%">{error}</div>}
       <p class="fine">Opens wiro.ai in {inTab ? 'a new tab' : 'a small window'}. New to Wiro? You can create an account there. No API key needed.</p>
     </div>
@@ -170,13 +171,16 @@ export function HistoryView(props: { services: Services; onBack: () => void }) {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [open, setOpen] = useState<HistoryEntry>();
   useEffect(() => void readHistory(platform).then(setEntries), []);
+  // Results are looked at again before they show (Safari), older ones too.
+  const screened = useScreened(platform.safety, open?.outputs, open?.safetyMode ?? 'chat');
   if (open) {
-    const first = open.outputs.find(output => output.url);
+    const first = screened.shown.find(output => output.url);
     return (
       <>
         <button class="back" onClick={() => setOpen(undefined)}>← History</button>
         <div class="title">{open.actionLabel ?? open.model}</div>
-        <Outputs outputs={open.outputs} />
+        <HiddenResults screened={screened} />
+        {!screened.checking && (screened.shown.length > 0 || screened.hidden.length === 0) && <Outputs outputs={screened.shown} />}
         <div class="meta"><span>{open.model}</span><span>{new Date(open.at).toLocaleString()}</span></div>
         {first?.url && <button class="btn pri sm" onClick={() => saveFile(first.url as string, first.name)}><Icon.download />Download</button>}
         {open.taskId && <ReportButton key={open.taskId} api={api} taskId={open.taskId} />}
@@ -190,7 +194,8 @@ export function HistoryView(props: { services: Services; onBack: () => void }) {
       {entries.length === 0 && <div class="empty">Runs you start here show up in this list.</div>}
       <div class="list">
         {entries.map(entry => {
-          const thumb = entry.outputs.find(output => output.kind === 'image' && output.url);
+          // With the filter (Safari), a result shows only once opened and looked at.
+          const thumb = platform.safety ? undefined : entry.outputs.find(output => output.kind === 'image' && output.url);
           return (
             <button class="row" onClick={() => setOpen(entry)}>
               {thumb?.url ? <img src={thumb.url} alt="" style="width:28px;height:28px;border-radius:6px;object-fit:cover" /> : <span class="mi">{modelInitials(entry.model)}</span>}
@@ -240,6 +245,21 @@ export function StudioView(props: {
     setError(undefined);
     setRefusal(undefined);
     try {
+      // The on-device filter (Safari) reads the message before it is sent.
+      const safety = platform.safety;
+      if (safety) {
+        const paused = await safety.pausedFor();
+        if (paused > 0) {
+          setError(pauseRefusal(paused));
+          return;
+        }
+        const block = await safety.checkText(fullMessage, 'generate');
+        if (block) {
+          const left = block.category === 'unchecked' ? 0 : await safety.noteBlock();
+          setError(left > 0 ? `${requestRefusal(block)} ${pauseRefusal(left)}` : requestRefusal(block));
+          return;
+        }
+      }
       let current = await api.sendToStudio(fullMessage);
       setTurn(current);
       while (!current.done || current.modelRunsPending) {
@@ -260,13 +280,17 @@ export function StudioView(props: {
     }
   }
 
-  const outputs: TaskOutput[] = (turn?.modelRuns ?? []).flatMap(run => run.outputs.map(output => ({
+  const outputs: TaskOutput[] = useMemo(() => (turn?.modelRuns ?? []).flatMap(run => run.outputs.map(output => ({
     url: output.url,
     name: output.name,
     mimeType: output.mimeType ?? '',
     sizeBytes: output.sizeBytes ?? null,
     kind: (output.mimeType ?? '').startsWith('video') ? 'video' : (output.mimeType ?? '').startsWith('audio') ? 'audio' : (output.mimeType ?? '').startsWith('image') ? 'image' : 'file',
-  } as TaskOutput)));
+  } as TaskOutput))), [turn]);
+  // Studio's clips and its reply are looked at before they show (Safari).
+  const screened = useScreened(platform.safety, outputs, 'chat');
+  const reply = useMemo<TaskOutput[]>(() => (turn?.message.reply ? [{ kind: 'text', text: turn.message.reply, mimeType: 'text/plain', sizeBytes: null }] : []), [turn?.message.reply]);
+  const screenedReply = useScreened(platform.safety, reply, 'chat');
 
   if (turn) {
     const steps = turn.modelRuns ?? [];
@@ -275,7 +299,8 @@ export function StudioView(props: {
         <button class="back" onClick={props.onBack}>← Home</button>
         <div class="title">{busy ? 'Studio is working' : 'Studio'}</div>
         {busy && <div class="bar"><span /></div>}
-        {turn.message.reply && <div class="card" style="padding:10px 12px;white-space:pre-wrap;font-size:12.5px">{turn.message.reply}</div>}
+        {screenedReply.shown[0]?.text && <div class="card" style="padding:10px 12px;white-space:pre-wrap;font-size:12.5px">{screenedReply.shown[0].text}</div>}
+        {screenedReply.hidden.length > 0 && <div class="box warn">Studio's reply is hidden: it looks like it breaks Wiro's content rules.</div>}
         {steps.length > 0 && (
           <div class="card steps">
             {steps.map(run => (
@@ -287,12 +312,13 @@ export function StudioView(props: {
             ))}
           </div>
         )}
-        {outputs.length > 0 && <Outputs outputs={outputs} />}
+        <HiddenResults screened={screened} />
+        {screened.shown.length > 0 && <Outputs outputs={screened.shown} />}
         {refusal ? <RefusalBox refusal={refusal} site={config.site} openTab={link => platform.openTab(link)} onGetCredits={props.onGetCredits} /> : error && <div class="box err">{error}</div>}
         <div class="btnrow">
           {/* Studio on wiro.ai offers adding funds, which a store build may not point to. */}
           {!store && <button class="btn sm" onClick={() => platform.openTab(`${config.site}/studio`)}>Open in Wiro Studio <Icon.external /></button>}
-          {outputs[0]?.url && <button class="btn sm" onClick={() => saveFile(outputs[0]?.url as string, fileNameOf(outputs[0]?.url))}><Icon.download />Download</button>}
+          {screened.shown[0]?.url && <button class="btn sm" onClick={() => saveFile(screened.shown[0]?.url as string, fileNameOf(screened.shown[0]?.url))}><Icon.download />Download</button>}
         </div>
         <p class="fine">The chat is also in Wiro Studio on wiro.ai.</p>
       </>

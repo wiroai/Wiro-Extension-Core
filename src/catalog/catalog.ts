@@ -30,6 +30,12 @@ export interface CatalogAction {
   agent?: 'studio';
   /** Items with the same group sit together; a separator goes between groups. */
   group?: number;
+  /**
+   * `read`: the text is page text that is only summed up or rewritten. The
+   * on-device filter (Safari) then lets news and history through, and holds the
+   * model's answer to its chat rules.
+   */
+  safety?: 'read';
 }
 
 export interface Catalog {
@@ -69,6 +75,23 @@ export function actionInput(action: CatalogAction): MediaKind | 'text' | 'url' {
     case 'selection': return 'text';
     case 'page': return 'url';
   }
+}
+
+/**
+ * The catalog without the model categories a build never shows (the App Store
+ * build leaves out templates that change real people): their actions and
+ * "More actions" rows go, and every other action leaves out their models too.
+ */
+export function withoutCategories(catalog: Catalog, hidden: readonly string[] = []): Catalog {
+  if (hidden.length === 0) return catalog;
+  const shown = (category: string) => !hidden.includes(category);
+  return {
+    ...catalog,
+    actions: catalog.actions
+      .filter(action => action.agent === 'studio' || action.categories.some(shown))
+      .map(action => ({ ...action, categories: action.categories.filter(shown), exclude: [...new Set([...(action.exclude ?? []), ...hidden])] })),
+    more: Object.fromEntries(Object.entries(catalog.more).map(([kind, rows]) => [kind, (rows ?? []).filter(row => shown(row.category))])),
+  };
 }
 
 /** Keeps only well-formed actions from a remote catalog. */

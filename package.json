@@ -7,12 +7,14 @@
   "license": "MIT",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:kernels": "asc safety/kernels.ts -O3 --runtime stub --enable simd --importMemory --initialMemory 1 --noAssert -o safety/kernels.wasm"
   },
   "dependencies": {
     "preact": "11.0.1"
   },
   "devDependencies": {
+    "assemblyscript": "0.28.21",
     "esbuild": "0.28.2",
     "typescript": "7.0.2",
     "vitest": "5.0.5"

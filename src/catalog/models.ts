@@ -2,6 +2,7 @@ import type { WiroApi } from '../wiro/api.js';
 import type { MediaKind, ModelDetail, ModelSummary } from '../types.js';
 import { inputFit, type InputFit } from '../gateway/gateway.js';
 import { isLiveModel, priceSortKey } from '../pricing/price.js';
+import { withStrictSettings } from '../safety/strict.js';
 
 // Model lists for an action, straight from Wiro's categories.
 
@@ -36,7 +37,12 @@ export class ModelDirectory {
   private lists = new Map<string, { at: number; models: ModelSummary[] }>();
   private details = new Map<string, Promise<ModelDetail>>();
 
-  constructor(private readonly api: WiroApi) {}
+  /**
+   * `hidden`: models this build never lists, whatever the action: by category,
+   * or by a pattern on the name and description (the App Store build's left-out templates).
+   * `strict`: every model's own content filter at its strictest, its loosening settings never shown.
+   */
+  constructor(private readonly api: WiroApi, private readonly hidden: { categories?: readonly string[]; pattern?: RegExp; strict?: boolean } = {}) {}
 
   /** Every model of these categories (any of them), deduplicated, in Wiro's order for the sort. */
   async list(categories: string[], sort: SortOrder = 'price', options: ListOptions = {}): Promise<ModelSummary[]> {
@@ -47,9 +53,11 @@ export class ModelDirectory {
         if (!seen.has(model.slug)) seen.set(model.slug, model);
       }
     }
-    let models = [...seen.values()].filter(model => !isHiddenFromExtension(model));
+    const pattern = this.hidden.pattern;
+    let models = [...seen.values()].filter(model => !isHiddenFromExtension(model)
+      && !(pattern && pattern.test(`${model.slug} ${model.title} ${model.description ?? ''}`)));
     if (options.skipLive) models = models.filter(model => !isLiveModel(model));
-    const exclude = options.exclude ?? [];
+    const exclude = [...(options.exclude ?? []), ...(this.hidden.categories ?? [])];
     if (exclude.length > 0) models = models.filter(model => !model.categories.some(category => exclude.includes(category)));
     if (sort === 'price') models = [...models].sort((a, b) => priceSortKey(a) - priceSortKey(b));
     return models;
@@ -75,7 +83,7 @@ export class ModelDirectory {
   detail(slug: string): Promise<ModelDetail> {
     let pending = this.details.get(slug);
     if (!pending) {
-      pending = this.api.getModel(slug);
+      pending = this.api.getModel(slug).then(model => (this.hidden.strict ? withStrictSettings(model) : model));
       pending.catch(() => this.details.delete(slug));
       this.details.set(slug, pending);
     }

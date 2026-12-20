@@ -69,6 +69,8 @@ export interface ModelDetail extends ModelSummary {
   pricingNotes?: string[];
   parameters: Array<{ title: string; items: ModelParameter[] }>;
   priceList?: PriceRow[];
+  /** Settings sent on every run at this value and never shown: the strictest provider filter, in the App Store build. */
+  fixed?: Record<string, string>;
 }
 
 export type TaskState = 'submitted' | 'running' | 'completed' | 'failed' | 'cancelled';
@@ -158,4 +160,6 @@ export interface HistoryEntry {
   outputs: TaskOutput[];
   chargedUsd?: number | null;
   at: number;
+  /** How the on-device filter reads this run's text results (Safari); `chat` when left out. */
+  safetyMode?: 'generate' | 'edit' | 'chat' | 'read';
 }

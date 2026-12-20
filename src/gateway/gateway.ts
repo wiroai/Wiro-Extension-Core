@@ -255,7 +255,7 @@ export function buildParams(model: ModelDetail, common: CommonValues, specific: 
     const fitted = fitValue(param, String(value));
     if (fitted !== undefined) params[param.id] = fitted;
   }
-  return params;
+  return model.fixed ? { ...params, ...model.fixed } : params;
 }
 
 /**

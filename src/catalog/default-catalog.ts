@@ -43,7 +43,7 @@ export const DEFAULT_CATALOG: Catalog = {
     { id: 'read-aloud', kind: 'selection', group: 1, label: 'Read aloud…', categories: ['text-to-speech'], prompt: 'required', skipLive: true },
     { id: 'make-song', kind: 'selection', group: 1, label: 'Make a song…', categories: ['text-to-song'], prompt: 'required' },
     { id: 'translate-text', kind: 'selection', group: 2, label: 'Translate…', categories: ['translate'], prompt: 'required' },
-    { id: 'summarize', kind: 'selection', group: 2, label: 'Summarize or rewrite…', categories: ['chat', 'partner-llm'], prompt: 'required', skipLive: true },
+    { id: 'summarize', kind: 'selection', group: 2, label: 'Summarize or rewrite…', categories: ['chat', 'partner-llm'], prompt: 'required', skipLive: true, safety: 'read' },
 
     // Page
     { id: 'page-video', kind: 'page', group: 1, label: 'Make a video of this page…', categories: [], agent: 'studio' },

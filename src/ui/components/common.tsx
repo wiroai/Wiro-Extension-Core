@@ -1,5 +1,7 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type { Account, Job, ModelSummary, TaskOutput } from '../../types.js';
+import type { SafetyBlock, SafetyGate, SafetyMode } from '../../safety/types.js';
+import { resultRefusal } from '../../safety/messages.js';
 import { shortPricing } from '../../pricing/price.js';
 import type { PriceQuote } from '../../pricing/price.js';
 import { formatBalance, inUnit } from '../../pricing/money.js';
@@ -292,5 +294,72 @@ export function Outputs({ outputs, transparentHint }: { outputs: TaskOutput[]; t
         return <div class="res" key={key}><div class="file"><b>{output.name || fileNameOf(output.url)}</b><span class="sub">{output.mimeType}</span></div></div>;
       })}
     </>
+  );
+}
+
+export interface ScreenedOutputs {
+  /** The results that may show. */
+  shown: TaskOutput[];
+  /** Why the others are hidden. */
+  hidden: SafetyBlock[];
+  /** True while the filter looks; nothing shows until it is done. */
+  checking: boolean;
+  /** Looks again at results that could not be checked. */
+  retry: () => void;
+}
+
+const UNSCREENED = { hidden: [] as SafetyBlock[], checking: false };
+
+/** Results after the on-device filter (Safari). Without a filter, every result shows at once. */
+export function useScreened(safety: SafetyGate | undefined, outputs: TaskOutput[] | undefined, mode: SafetyMode): ScreenedOutputs {
+  const list = outputs ?? [];
+  // By content, so that a list rebuilt on every render is not checked again.
+  const key = list.map(output => `${output.kind} ${output.url ?? ''} ${output.text ?? ''}`).join('\n');
+  const [state, setState] = useState<{ key: string; shown: TaskOutput[]; hidden: SafetyBlock[]; checking: boolean }>(
+    () => ({ key, shown: safety ? [] : list, hidden: [], checking: Boolean(safety && list.length) }));
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!safety || list.length === 0) {
+      setState({ key, shown: list, ...UNSCREENED });
+      return;
+    }
+    let live = true;
+    setState({ key, shown: [], hidden: [], checking: true });
+    void Promise.all(list.map(output => safety.checkOutput(output, mode)
+      .catch((error: unknown): SafetyBlock => ({ category: 'unchecked', reason: String(error) }))))
+      .then(blocks => {
+        if (live) setState({ key, shown: list.filter((_, index) => !blocks[index]), hidden: blocks.filter((block): block is SafetyBlock => Boolean(block)), checking: false });
+      });
+    return () => { live = false; };
+  }, [safety, key, mode, attempt]);
+  // A new list shows nothing until it has been looked at.
+  const current = state.key === key ? state : { key, shown: safety ? [] : list, hidden: [], checking: Boolean(safety && list.length) };
+  return { shown: current.shown, hidden: current.hidden, checking: current.checking, retry: () => setAttempt(count => count + 1) };
+}
+
+/** Says why results are hidden; offers another look when they could not be checked. */
+export function HiddenResults({ screened }: { screened: ScreenedOutputs }) {
+  if (screened.checking) return <div class="empty">Checking the result on your Mac…</div>;
+  if (screened.hidden.length === 0) return null;
+  const block = screened.hidden.find(item => item.category !== 'unchecked') ?? screened.hidden[0] as SafetyBlock;
+  return (
+    <div class="box warn">
+      <span>{resultRefusal(block)}</span>
+      {block.category === 'unchecked' && <button class="btn sm" onClick={screened.retry}>Check again</button>}
+    </div>
+  );
+}
+
+/** Asked once, before the first run that sends a picture or clip (Safari). */
+export function ConsentCard({ onAgree, onCancel }: { onAgree: () => void; onCancel: () => void }) {
+  return (
+    <div class="card" style="padding:12px;display:grid;gap:10px">
+      <div style="font-weight:600">Before you change a photo or clip</div>
+      <p style="margin:0;font-size:12.5px">Use only photos and clips you have the right to use, and change people only with their consent. Wiro refuses nudity and sexual changes of anyone, checks every picture, clip and result on your Mac, and pauses runs after repeated requests that break these rules.</p>
+      <div class="btnrow">
+        <button class="btn pri sm" onClick={onAgree}>I agree</button>
+        <button class="btn sm" onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
   );
 }

@@ -4,7 +4,7 @@ import { OAuth } from '../auth/oauth.js';
 import { WiroApi } from '../wiro/api.js';
 import { WiroClient } from '../wiro/client.js';
 import { ModelDirectory } from '../catalog/models.js';
-import { loadCatalog, type Catalog } from '../catalog/catalog.js';
+import { loadCatalog, withoutCategories, type Catalog } from '../catalog/catalog.js';
 import type { HistoryEntry, TrayItem } from '../types.js';
 
 export interface Services {
@@ -25,14 +25,16 @@ export function createServices(platform: Platform, config: WiroConfig = DEFAULT_
     config,
     oauth,
     api,
-    directory: new ModelDirectory(api),
-    catalog: () => (catalog ??= loadCatalog(platform.storage, config.catalogUrl)),
+    directory: new ModelDirectory(api, { categories: platform.hiddenCategories, pattern: platform.hiddenModels, strict: Boolean(platform.safety) }),
+    catalog: () => (catalog ??= loadCatalog(platform.storage, config.catalogUrl).then(loaded => withoutCategories(loaded, platform.hiddenCategories))),
   };
 }
 
 const TRAY_KEY = 'wiro.tray';
 const HISTORY_KEY = 'wiro.history';
 const LAST_MODEL_KEY = 'wiro.lastModel';
+/** Set once the person agreed to the photo rules (Safari), before the first run with a picture or clip. */
+export const CONSENT_KEY = 'wiro.safety.consent';
 const TRAY_MAX = 20;
 const HISTORY_MAX = 50;
 
@@ -59,6 +61,15 @@ export async function addHistory(platform: Platform, entry: HistoryEntry): Promi
   const items = (await readHistory(platform)).filter(existing => existing.id !== entry.id);
   items.unshift(entry);
   await platform.storage.set(HISTORY_KEY, items.slice(0, HISTORY_MAX));
+}
+
+/**
+ * Signing out leaves none of the account's work on this computer: its history,
+ * its tray and its agreement to the photo rules go too, so the next person to
+ * sign in here sees none of it and agrees for themselves.
+ */
+export async function forgetAccountWork(platform: Platform): Promise<void> {
+  await Promise.all([HISTORY_KEY, TRAY_KEY, CONSENT_KEY].map(key => platform.storage.remove(key)));
 }
 
 export async function lastModel(platform: Platform, actionKey: string): Promise<string | undefined> {

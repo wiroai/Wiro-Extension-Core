@@ -92,7 +92,7 @@ export function SpecificFields(props: { params: ModelParameter[]; values: Record
       <div class="fields">
         {params.map(param => {
           if (param.type.toLowerCase() === 'checkbox') {
-            const checked = values[param.id] ?? Boolean(param.default);
+            const checked = values[param.id] ?? param.default === 'true';
             return (
               <label class="check">
                 <input type="checkbox" checked={Boolean(checked)} onChange={event => onChange({ ...values, [param.id]: (event.currentTarget as HTMLInputElement).checked })} />

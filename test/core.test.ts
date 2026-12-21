@@ -95,6 +95,12 @@ describe('gateway', () => {
     expect(inputFit(r2v, 'audio')).toBe('none');
   });
 
+  it('sends a checkbox as the person left it', () => {
+    const boxes = model([param('enhance', 'checkbox', { default: 'true' }), param('upscale', 'checkbox', { default: 'false' }), param('loop', 'checkbox', { default: 'false' })]);
+    expect(buildParams(boxes, { files: {} }, { enhance: false, upscale: true })).toEqual({ enhance: 'false', upscale: 'true' });
+    expect(buildParams(boxes, { files: {} })).toEqual({});
+  });
+
   it('fills defaults for pricing', () => {
     const kling = model([param('mode', 'select', { default: 'std', options: [{ label: 'std', value: 'std' }] }), param('duration', 'select', { default: '5', options: [] })],
       { priceList: [{ inputs: { mode: 'std', duration: '5' }, price: 0.42, priceMethod: 'per-run' }, { inputs: { mode: 'pro', duration: '5' }, price: 0.56, priceMethod: 'per-run' }] });

@@ -31,15 +31,15 @@ function select(id: string, values: string[], extra: Partial<ModelParameter> = {
   return { id, type: 'select', label: id, required: false, options: values.map(value => ({ label: value, value })), advanced: false, ...extra };
 }
 
-// The models as the panel reads them from Tool/Detail: a required select gets a sample, not a default.
+// The two models with a required select that has no catalog value yet, so it waits for a choice.
 const veo: ModelDetail = {
   slug: 'google/veo3-1', title: 'Veo 3.1', categories: [], pricing: '$1.6 to $4.8 / per run',
-  parameters: [{ title: '', items: [select('resolution', ['720p', '1080p', '4k'], { default: '720p' }), select('durationSeconds', ['4', '6', '8'], { required: true, sample: '4' })] }],
+  parameters: [{ title: '', items: [select('resolution', ['720p', '1080p', '4k'], { default: '720p' }), select('durationSeconds', ['4', '6', '8'], { required: true })] }],
 };
 const vsr: ModelDetail = {
   slug: 'kandinskylab/kandinsky-6-0-vsr-2-0', title: 'Kandinsky 6.0 VSR 2.0', categories: [],
   pricing: '$0.015 to $0.1 / per second of input video. Every video input counts for its length: `inputVideo`, `inputVideoUrl` and each file of `inputVideoMultiple` and `inputVideoUrlMultiple`. Each input counts at most 20 or 60 seconds, depending on the settings.',
-  parameters: [{ title: '', items: [select('resolution', ['720p', '1080p', '2160p'], { required: true, sample: '1080p' })] }],
+  parameters: [{ title: '', items: [select('resolution', ['720p', '1080p', '2160p'], { required: true })] }],
 };
 
 function apiFor(row: Record<string, unknown>): WiroApi {
@@ -62,7 +62,9 @@ describe('price rows from Tool/Detail', () => {
     const model = await apiFor(veoRow).getModel('google/veo3-1');
     expect(model.priceList).toEqual(VEO_ROWS);
     expect(model.pricing).toBe(veo.pricing);
-    expect(model.parameters).toEqual(veo.parameters);
+    // The required select starts on its catalog value, as on the model's page, so the first price is that row's.
+    expect(model.parameters).toEqual([{ title: '', items: [select('resolution', ['720p', '1080p', '4k'], { default: '720p' }), select('durationSeconds', ['4', '6', '8'], { required: true, default: '4' })] }]);
+    expect(quote(model, withDefaults(model, {})).label).toBe('$1.60');
 
     const vsrRow = {
       cleanslugowner: 'kandinskylab', cleanslugproject: 'kandinsky-6-0-vsr-2-0', title: 'Kandinsky 6.0 VSR 2.0', dynamicprice: VSR_ROWS,

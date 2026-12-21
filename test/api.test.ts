@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OAuth } from '../src/auth/oauth.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
+import { allParams, buildParams, missingInputs } from '../src/gateway/gateway.js';
 import type { Platform } from '../src/platform.js';
 import { setMoneyUnit } from '../src/pricing/money.js';
 import { WiroApi } from '../src/wiro/api.js';
@@ -151,6 +152,38 @@ describe('models', () => {
       { id: 'guidance', type: 'float', label: 'Guidance', default: '3', required: false, options: [], min: 1, max: 10, step: 0.5, advanced: true },
     ] }]);
     await expect(signedIn({ 'Tool/Detail': () => ({ result: true, tool: [] }) }).api.getModel('a/b')).rejects.toThrow('Model "a/b" not found.');
+  });
+
+  it('starts a required choice on its catalog value, as the model\'s page does', async () => {
+    // Seedream 4.0's form: Size, the output count and Watermark are required and carry their values.
+    const { api } = signedIn({
+      'Tool/Detail': () => ({
+        result: true,
+        tool: [{
+          cleanslugowner: 'bytedance', cleanslugproject: 'seedream-v4', title: 'Seedream 4.0', categories: [],
+          parameters: [{ title: '', items: [
+            { id: 'inputImage', type: 'combinefileinput', label: 'input image', required: false, defaultvalue: '', value: [] },
+            { id: 'prompt', type: 'textarea', label: 'Prompt', required: true, defaultvalue: 'A desert at dusk', value: 'A desert at dusk' },
+            { id: 'size', type: 'select', label: 'Size', required: true, defaultvalue: '2048x2048', value: '2048x2048', options: [{ value: '2048x2048', text: '2048x2048 (1:1)' }, { value: '2560x1440', text: '2560x1440 (16:9)' }] },
+            { id: 'maxImages', type: 'number', label: 'Maximum number of output images', required: true, defaultvalue: '1', value: '1', minvalue: '1', maxvalue: '15' },
+            { id: 'watermark', type: 'select', label: 'Watermark', required: true, defaultvalue: 'false', value: 'false', options: [{ value: 'false', text: 'false' }, { value: 'true', text: 'true' }] },
+            { id: 'lyrics', type: 'textarea', label: 'Lyrics', required: true, defaultvalue: 'la la la' },
+            { id: 'style', type: 'select', label: 'Style', required: true, defaultvalue: 'gone', options: [{ value: 'a', text: 'A' }] },
+          ] }],
+        }],
+      }),
+    });
+    const model = await api.getModel('bytedance/seedream-v4');
+    const byId = Object.fromEntries(allParams(model).map(param => [param.id, param]));
+    expect([byId['size']?.default, byId['maxImages']?.default, byId['watermark']?.default]).toEqual(['2048x2048', '1', 'false']);
+    // A required text keeps its value as a sample, and so does a value that is not one of the options.
+    for (const id of ['prompt', 'lyrics', 'style']) expect(byId[id]?.default).toBeUndefined();
+    expect(byId['lyrics']?.sample).toBe('la la la');
+
+    const params = buildParams(model, { files: { image: ['https://a/bike.jpg'] }, prompt: 'a red bicycle in the rain' }, { lyrics: 'my words', style: 'a' });
+    expect(params).toEqual({ inputImage: ['https://a/bike.jpg'], prompt: 'a red bicycle in the rain', size: '2048x2048', maxImages: '1', watermark: 'false', lyrics: 'my words', style: 'a' });
+    expect(missingInputs(model, params)).toEqual([]);
+    expect(missingInputs(model, buildParams(model, { files: {} })).map(param => param.id)).toEqual(['prompt', 'lyrics', 'style']);
   });
 });
 

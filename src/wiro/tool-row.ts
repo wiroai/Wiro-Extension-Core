@@ -122,6 +122,9 @@ function parameterDefault(item: ToolParameterItem): string | undefined {
 // A run fills an optional parameter left out of its request with the catalog
 // value, except these, whose catalog value is a sample shown on the model's page:
 // file inputs, ids containing "input", the prompt and the structured LLM fields.
+// A required parameter starts on its catalog value when it is a choice, as on the
+// model's page: one of its options, a number or a checkbox. A required text
+// field's value is a sample (lyrics, a script) and stays one.
 // Two ids follow their own rule: a run picks a random seed when `seed` is left
 // out or 0, and `parallel_tool_calls` is true whenever `tools` are sent.
 const SAMPLE_TYPES = new Set(['fileinput', 'multifileinput', 'multifileinputdrop', 'combinefileinput', 'fileexplorer']);
@@ -151,7 +154,16 @@ export function parameterFallback(item: ToolParameterItem): { default?: string; 
   const value = parameterDefault(item);
   if (value === undefined) return {};
   if (id === 'seed') return Number(value) === 0 ? {} : { sample: value };
-  return !isTrue(item.required) && !isSampleParameter(item) ? { default: value } : { sample: value };
+  if (isSampleParameter(item)) return { sample: value };
+  return !isTrue(item.required) || startsOnCatalogValue(item, value) ? { default: value } : { sample: value };
+}
+
+/** A required parameter whose catalog value is where its control starts: one of its options, a number or a checkbox. */
+function startsOnCatalogValue(item: ToolParameterItem, value: string): boolean {
+  const type = String(item.type).toLowerCase();
+  if (type === 'checkbox' || RANGE_TYPES.has(type)) return true;
+  if (type === 'multiselect' || !Array.isArray(item.options)) return false;
+  return item.options.some(option => toParameterOption(option).value === value);
 }
 
 // Only number and float parameters get a range, as in the run form, which

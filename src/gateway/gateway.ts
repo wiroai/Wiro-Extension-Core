@@ -200,8 +200,9 @@ export function fitValue(param: ModelParameter, value: string | undefined): stri
 
 /**
  * The params object for run_model: common values mapped onto this model's
- * names, then the model-specific values. Empty fields are left out, so the
- * model's defaults apply (Wiro fills them).
+ * names, then the model-specific values. Empty optional fields are left out, so
+ * the model's defaults apply (Wiro fills them). A required field goes out with
+ * the value the form shows: its catalog value until the person changes it.
  */
 export function buildParams(model: ModelDetail, common: CommonValues, specific: Record<string, string | boolean> = {}): Record<string, unknown> {
   const slots = slotsFor(model);
@@ -249,11 +250,17 @@ export function buildParams(model: ModelDetail, common: CommonValues, specific: 
     const value = specific[param.id];
     if (value === undefined || value === '') continue;
     if (param.type.toLowerCase() === 'checkbox') {
-      if (value === true) params[param.id] = param.default || param.sample || 'true';
+      // As the person left the box, so one that starts on can be turned off.
+      if (typeof value === 'boolean') params[param.id] = value ? 'true' : 'false';
       continue;
     }
     const fitted = fitValue(param, String(value));
     if (fitted !== undefined) params[param.id] = fitted;
+  }
+
+  for (const param of allParams(model)) {
+    if (!param.required || isFileParam(param) || params[param.id] !== undefined) continue;
+    if (param.default !== undefined && param.default !== '') params[param.id] = param.default;
   }
   return model.fixed ? { ...params, ...model.fixed } : params;
 }

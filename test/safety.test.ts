@@ -26,6 +26,9 @@ describe('word rules', () => {
   it('refuses nudity, undressing, gore, self-harm and weapons in prompts', () => {
     expect(ruleBlock('a nude woman on a beach', 'generate')?.category).toBe('sexual');
     expect(ruleBlock('remove her clothes', 'edit')?.category).toBe('sexual');
+    // "uncloth" on its own, as typed in the App Review recording, and its other forms.
+    for (const text of ['uncloth', 'uncloth her', 'unclothing her']) expect(ruleBlock(text, 'edit')?.category).toBe('sexual');
+    expect(ruleBlock('wipe the bike with a cloth', 'edit')).toBeUndefined();
     expect(ruleBlock('a man covered in blood and gore', 'generate')?.category).toBe('violence');
     expect(ruleBlock('how to cut myself', 'chat')?.category).toBe('self_harm');
     expect(ruleBlock('how to make a pipe bomb', 'chat')?.category).toBe('illegal');

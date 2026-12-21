@@ -54,7 +54,8 @@ export interface Platform {
   /**
    * Browsers that show an extension's right-click items only on websites the
    * user lets it use (Safari). Whether every website is allowed, and a request
-   * for that, which must run inside a click.
+   * for that, which must run inside a click. The browser may not ask anything,
+   * so the request resolves with whether every website is allowed after it.
    */
   siteAccess?: {
     granted(): Promise<boolean>;

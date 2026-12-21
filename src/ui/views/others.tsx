@@ -67,9 +67,23 @@ const KIND_HINTS: Record<ContentKind, string> = {
 export function HomeView(props: { catalog?: Catalog; siteAccess?: Platform['siteAccess']; onHistory: () => void; onTray: () => void; onMore: (kind: ContentKind) => void }) {
   // Safari shows Wiro's right-click items only on websites it may use.
   const [allSites, setAllSites] = useState<boolean>(true);
+  // A click that did not allow every website: only Safari's settings can now.
+  const [inSettings, setInSettings] = useState(false);
   useEffect(() => {
-    void props.siteAccess?.granted().then(setAllSites, () => setAllSites(false));
+    const access = props.siteAccess;
+    if (!access) return;
+    const check = () => void access.granted().then(setAllSites, () => setAllSites(false));
+    check();
+    // Back from Safari's settings to a panel tab.
+    window.addEventListener('focus', check);
+    return () => window.removeEventListener('focus', check);
   }, [props.siteAccess]);
+  function allowAllSites() {
+    void props.siteAccess?.request().catch(() => false).then(allowed => {
+      setAllSites(allowed);
+      setInSettings(!allowed);
+    });
+  }
   return (
     <>
       <div class="title">Wiro</div>
@@ -84,8 +98,8 @@ export function HomeView(props: { catalog?: Catalog; siteAccess?: Platform['site
       </div>
       {props.siteAccess && !allSites && (
         <div class="box">
-          Safari shows Wiro in the right-click menu only on websites you allow.
-          <button class="btn pri wide" style="margin-top:8px" onClick={() => void props.siteAccess?.request().then(setAllSites, () => undefined)}>Allow Wiro on every website</button>
+          <span>Safari shows Wiro in the right-click menu only on websites you allow.{inSettings && <> To allow every website, open Safari Settings &gt; Extensions &gt; Wiro AI and click <b>Always Allow on Every Website</b>.</>}</span>
+          {!inSettings && <button class="btn pri wide" style="margin-top:8px" onClick={allowAllSites}>Allow Wiro on every website</button>}
         </div>
       )}
       <div class="btnrow">

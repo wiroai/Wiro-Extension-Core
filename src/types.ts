@@ -59,6 +59,7 @@ export interface PriceRow {
   inputs?: Record<string, unknown>;
   note?: string;
   priceExtra?: number;
+  /** On a price per output file: what each input image adds to every output file. On a megapixel price: per block of each input image. */
   priceInput?: number;
   /** On a price per second of input audio or video: the most seconds each input counts. */
   maxSeconds?: number;

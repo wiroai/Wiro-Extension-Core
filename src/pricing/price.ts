@@ -10,7 +10,8 @@ export { formatUsd } from './money.js';
 //   settings. When any row counts files (QUANTITY:n), it bills with the valid
 //   row that has the highest total count at or below what the run sends.
 // - The charge per method: per-run is the price, per-output-file the price per
-//   output file, per-input-character per prompt character,
+//   output file, with the row's priceInput added for each input image,
+//   per-input-character per prompt character,
 //   per-input-audio-second and per-input-video-second per second of input audio
 //   or video (each input at most the row's maxSeconds), per-output-video-second
 //   per second of output video, per-output-megapixel per 1024 x 1024 block, and
@@ -97,6 +98,8 @@ export function shortPricing(model: ModelSummary): string {
 function shortLine(model: ModelSummary): string {
   const text = (model.pricing ?? '').replace(/\s+/g, ' ').trim();
   if (!text) return typeof model.estimatedCostUsd === 'number' ? `about ${formatUsd(model.estimatedCostUsd)}` : 'price on Wiro';
+  const withImages = /^\$([0-9.]+(?:e-?\d+)?) \/ per output file, plus \$/i.exec(text);
+  if (withImages) return `from ${formatUsd(Number(withImages[1]))} / output`;
   if (/^\$0 \/ per (run|output file)\b/i.test(text)) return 'free';
   if (/^per second of run time|^no fixed price/i.test(text)) return 'by run time';
   if (/^set when the run ends/i.test(text)) {
@@ -196,11 +199,44 @@ export function matchingRow(rows: PriceRow[], params: Record<string, unknown>): 
 // One row's price and sentence.
 
 function countParam(params: Record<string, unknown>): number {
-  for (const key of ['n', 'numberOfImages', 'numImages', 'numOutputs', 'numberOfOutputs', 'count', 'batchSize', 'numberOfVideos']) {
+  // With enableSequential on, the count is only the most files the model may make.
+  if (String(params['enableSequential']) === 'true') return 1;
+  for (const key of ['samples', 'n', 'numberOfImages', 'numImages', 'numOutputs', 'numberOfOutputs', 'count', 'batchSize', 'numberOfVideos']) {
     const value = Number(params[key]);
-    if (Number.isFinite(value) && value > 0) return value;
+    if (Number.isFinite(value) && value > 0) return Math.max(1, Math.floor(value));
   }
   return 1;
+}
+
+// The fields a run's input images go in. A mask and a markup (inputImageMask,
+// inputImageMarkup) say where to change an image and are not counted.
+const INPUT_IMAGE_FIELDS = ['inputImage', 'inputImageUrl', 'inputImageMultiple', 'inputImageUrlMultiple'];
+
+/** How many images a field sends: each entry of a list, each address in a text of addresses with commas, or one. */
+function imagesIn(value: unknown): number {
+  if (Array.isArray(value)) return value.filter(item => String(item ?? '').trim() !== '').length;
+  const parts = String(value ?? '').split(',').filter(part => part.trim() !== '');
+  return parts.every(part => /^\s*https?:\/\//i.test(part)) ? parts.length : 1;
+}
+
+/** What each input image adds to every output file, on a price per output file that sets it (priceInput). */
+function inputImageRate(row: PriceRow): number {
+  return row.priceMethod === 'per-output-file' ? positive(row.priceInput) ?? 0 : 0;
+}
+
+/** What a run's input images add to each of its output files, and the sentence that says so. */
+function inputImagePart(rate: number, params: Record<string, unknown>, files = 1): { each: number; sentence: string } {
+  if (rate === 0) return { each: 0, sentence: '' };
+  const images = INPUT_IMAGE_FIELDS.reduce((total, field) => total + imagesIn(params[field]), 0);
+  const each = rate * images;
+  if (images === 0) return { each, sentence: ` Each input image adds ${formatRate(rate)} to every output file.` };
+  const part = formatRate(each * files);
+  return {
+    each,
+    sentence: images === 1
+      ? ` This includes ${part} for 1 input image, which adds ${formatRate(rate)} to every output file.`
+      : ` This includes ${part} for ${images} input images. Each adds ${formatRate(rate)} to every output file.`,
+  };
 }
 
 function durationParam(params: Record<string, unknown>): number | undefined {
@@ -247,16 +283,20 @@ function rowQuote(row: PriceRow, model: ModelSummary, params: Record<string, unk
       if (price === 0) return { amount: 0, approximate: false, label: 'Free', note: say('Free to run right now.') };
       return { amount: price, approximate: false, label: formatUsd(price), note: say(`Running this model on Wiro costs ${formatUsd(price)} in total.`) };
     case 'per-output-file': {
-      if (price === 0) return { amount: 0, approximate: false, label: 'Free', note: say('Free to run right now.') };
+      const rate = inputImageRate(row);
+      if (price === 0 && rate === 0) return { amount: 0, approximate: false, label: 'Free', note: say('Free to run right now.') };
       const count = countParam(params);
-      const amount = price * count;
+      const images = inputImagePart(rate, params, count);
+      const each = price + images.each;
+      // To 12 decimals, as Wiro bills it: float noise must not fail the balance check.
+      const amount = Number((each * count).toFixed(12));
       return {
         amount,
         approximate: false,
         label: formatUsd(amount),
-        note: say(count > 1
-          ? `Your request will cost ${formatRate(price)} per output file, ${formatUsd(amount)} for ${count} output files.`
-          : `Your request will cost ${formatUsd(price)} per output file.`),
+        note: `${say(count > 1
+          ? `Your request will cost ${formatRate(each)} per output file, ${formatUsd(amount)} for ${count} output files.`
+          : `Your request will cost ${formatUsd(each)} per output file.`)}${images.sentence}`,
       };
     }
     case 'per-input-character': {
@@ -337,10 +377,17 @@ function rowPriceText(row: PriceRow): string {
   if (row.priceMethod === 'per-output-megapixel') return `from ${formatUsd(price)} / image`;
   const unit = UNITS[row.priceMethod];
   if (!unit) return 'by run time';
-  if (price === 0 && (row.priceMethod === 'per-run' || row.priceMethod === 'per-output-file')) return 'Free';
+  if (price === 0 && inputImageRate(row) === 0 && (row.priceMethod === 'per-run' || row.priceMethod === 'per-output-file')) return 'Free';
   const cap = maxSecondsOf(row);
   const amount = unit === 'run' || unit === 'output' ? formatUsd(price) : formatRate(price);
   return `${amount} / ${unit}${cap === undefined ? '' : `, each input at most ${seconds(cap)} seconds`}`;
+}
+
+/** The small line under an option: the row's note, and what each input image adds. */
+function optionNote(row: PriceRow): string | undefined {
+  const rate = inputImageRate(row);
+  const images = rate > 0 ? `Plus ${formatRate(rate)} per input image, on every output file` : undefined;
+  return [rowNote(row), images].filter(Boolean).join(' ') || undefined;
 }
 
 function paramIndex(model: ModelDetail): Map<string, ModelParameter> {
@@ -378,7 +425,7 @@ function priceOptions(model: ModelDetail, rows: PriceRow[], current: PriceRow | 
   return rows.map(row => ({
     conditions: Object.entries(row.inputs ?? {}).map(([key, value]) => `${keyLabel(key, params.get(key))}: ${valueLabel(key, value)}`),
     price: rowPriceText(row),
-    note: rowNote(row),
+    note: optionNote(row),
     current: row === current,
   }));
 }
@@ -442,6 +489,10 @@ const SUMMARY_METHODS: Array<[RegExp, string]> = [
   [/^per second of input video\b/i, 'per-input-video-second'],
 ];
 
+// What each input image adds to every output file, as the price line writes it
+// after a price per output file.
+const INPUT_IMAGE_PRICE = /, plus \$([0-9.]+(?:e-?\d+)?)(?: to \$[0-9.]+(?:e-?\d+)?)? per input image\b/i;
+
 /**
  * Without price rows: the model's price line (wiro/pricing-text.ts
  * formatPricing), and the notes of the model's rows.
@@ -453,6 +504,7 @@ export function summaryQuote(model: ModelSummary & { pricingNotes?: string[] }, 
   const estimateListed = positive(model.estimatedCostUsd);
   const estimate = estimateListed === undefined ? undefined : estimateListed * scale;
   const usd = (value: string | undefined): number => Number(value) * scale;
+  const imageRate = usd(INPUT_IMAGE_PRICE.exec(text)?.[1] ?? '0');
 
   // "$0.2 / per run", "$0.00004 / per prompt character. Every character…",
   // "$0.015 / per second of input video. Every video input… Each input counts at most 60 seconds."
@@ -461,15 +513,16 @@ export function summaryQuote(model: ModelSummary & { pricingNotes?: string[] }, 
     const unit = single[2] ?? '';
     const method = SUMMARY_METHODS.find(([pattern]) => pattern.test(unit))?.[1];
     const cap = /\bEach input counts at most ([0-9.]+) seconds\./i.exec(text)?.[1];
-    if (method) return rowQuote({ price: usd(single[1]), priceMethod: method, note: onlyNote, ...(cap ? { maxSeconds: Number(cap) } : {}) }, model, params, context);
+    if (method) return rowQuote({ price: usd(single[1]), priceMethod: method, note: onlyNote, priceInput: imageRate, ...(cap ? { maxSeconds: Number(cap) } : {}) }, model, params, context);
   }
   const range = RANGE.exec(text);
   if (range) {
-    const low = usd(range[1]);
-    const high = usd(range[2]);
     const unit = (range[3] ?? '').toLowerCase();
+    const images = inputImagePart(unit === 'output file' ? imageRate : 0, params);
+    const low = usd(range[1]) + images.each;
+    const high = usd(range[2]) + images.each;
     if (unit.startsWith('second of ')) return perSecondRange(low, high, unit, text, params, context, onlyNote);
-    return { amount: low, approximate: true, label: `from ${formatUsd(low)}`, note: onlyNote ?? `From ${formatUsd(low)} to ${formatUsd(high)} per ${unit}, depending on the settings.` };
+    return { amount: low, approximate: true, label: `from ${formatUsd(low)}`, note: `${onlyNote ?? `From ${formatUsd(low)} to ${formatUsd(high)} per ${unit}, depending on the settings.`}${images.sentence}` };
   }
   const estimated = /^~\$([0-9.]+(?:e-?\d+)?) per run/i.exec(text);
   if (estimated) {

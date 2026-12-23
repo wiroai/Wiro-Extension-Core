@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { OAuth } from '../src/auth/oauth.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
-import { withDefaults } from '../src/gateway/gateway.js';
+import { buildParams, withDefaults } from '../src/gateway/gateway.js';
 import { formatBalance, setMoneyUnit } from '../src/pricing/money.js';
 import { quote, shortPricing } from '../src/pricing/price.js';
 import type { ModelDetail, ModelParameter, PriceRow } from '../src/types.js';
@@ -101,6 +101,36 @@ describe('price rows from Tool/Detail', () => {
     expect([long.label, long.note]).toEqual(['about $1.50', 'Your request will cost $1.50 for 60 seconds of input video. Only the first 60 seconds of each input are processed and billed.']);
     expect(quote(model, { resolution: '2160p' }, { mediaSeconds: 75 }).label).toBe('about $2.00');
   });
+
+  it('prices the image taken from the page as one input image on every image made', async () => {
+    // The image fields and the count of openai/gpt-image-2-6-flare, with a price per input image.
+    const rows: PriceRow[] = [
+      { inputs: { quality: 'low' }, price: 0.013, priceInput: 0.01, priceMethod: 'per-output-file' },
+      { inputs: { quality: 'high' }, price: 0.028, priceInput: 0.01, priceMethod: 'per-output-file' },
+    ];
+    const model = await apiFor({
+      cleanslugowner: 'openai', cleanslugproject: 'gpt-image-2-6-flare', title: 'GPT Image 2.6 Flare', dynamicprice: JSON.stringify(rows),
+      parameters: [{ title: '', items: [
+        { id: 'inputImage', type: 'combinefileinput', label: 'Input Images', defaultvalue: 'https://x.test/sample.webp' },
+        { id: 'prompt', type: 'textarea', required: true, defaultvalue: 'A sample prompt' },
+        { id: 'quality', type: 'select', required: true, defaultvalue: 'low', options: options(['low', 'high']) },
+        { id: 'samples', type: 'number', required: true, defaultvalue: '1', minvalue: '1', maxvalue: '10' },
+        { id: 'inputImageMask', type: 'combinefileinput', label: 'Mask Image (Edit)' },
+      ] }],
+    }).getModel('openai/gpt-image-2-6-flare');
+    expect(model.priceList).toEqual(rows);
+    expect(model.pricing).toBe('$0.013 to $0.028 / per output file, plus $0.01 per input image, on every output file');
+
+    const shown = (files: string[], specific = {}) => {
+      const result = quote(model, withDefaults(model, buildParams(model, { prompt: 'a', files: { image: files } }, specific)));
+      return [result.label, result.note];
+    };
+    // The catalog's sample image is not sent, so it is not counted.
+    expect(shown([])).toEqual(['$0.013', 'Your request will cost $0.013 per output file. Each input image adds $0.01 to every output file.']);
+    expect(shown(['https://x.test/page.png'])).toEqual(['$0.023', 'Your request will cost $0.023 per output file. This includes $0.01 for 1 input image, which adds $0.01 to every output file.']);
+    // The second address is the mask.
+    expect(shown(['https://x.test/page.png', 'https://x.test/mask.png'], { samples: '3' })).toEqual(['$0.069', 'Your request will cost $0.023 per output file, $0.069 for 3 output files. This includes $0.03 for 1 input image, which adds $0.01 to every output file.']);
+  });
 });
 
 describe('prices in credits', () => {
@@ -119,6 +149,8 @@ describe('prices in credits', () => {
     // Wiro's own note too.
     const noted = quote({ ...veo, priceList: [{ inputs: {}, price: 0.123, priceMethod: 'per-run', note: 'Each run is $0.123, billed once.' }] }, {});
     expect([noted.label, noted.note]).toEqual(['13 credits', 'Each run is 12.3 credits, billed once.']);
+    const images = quote({ ...veo, priceList: [{ inputs: {}, price: 0.013, priceInput: 0.01, priceMethod: 'per-output-file' }] }, { inputImage: ['a.png', 'b.png'], samples: '3' });
+    expect([images.label, images.note]).toEqual(['10 credits', 'Your request will cost 3.3 credits per output file, 10 credits for 3 output files. This includes 6 credits for 2 input images. Each adds 1 credit to every output file.']);
     expect(shortPricing({ slug: 'a', title: 'a', categories: [], pricing: '$0.015 to $0.025 / per second of input video' })).toBe('from 1.5 credits / video second');
     expect(shortPricing({ slug: 'a', title: 'a', categories: [], pricing: '$0.1 to $0.6 / per run' })).toBe('from 10 credits / run');
     expect([formatBalance(12.349), formatBalance(0.29), formatBalance(0.01)]).toEqual(['1,234 credits', '29 credits', '1 credit']);

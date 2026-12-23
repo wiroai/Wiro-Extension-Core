@@ -127,6 +127,55 @@ describe('price', () => {
     const nb = model([], { priceList: [{ inputs: { resolution: '1K' }, price: 0.067, priceMethod: 'per-output-file' }] });
     expect(quote(nb, { resolution: '1K', n: '2' }).label).toBe('$0.134');
     expect(quote(nb, { resolution: '1K', n: '2' }).note).toBe('Your request will cost $0.067 per output file, $0.134 for 2 output files.');
+    // `samples` counts before `n`, in whole files; with enableSequential on it is only the most the model may make.
+    expect(quote(nb, { resolution: '1K', samples: '3', n: '2' }).label).toBe('$0.201');
+    expect(quote(nb, { resolution: '1K', samples: '2.9' }).label).toBe('$0.134');
+    expect(quote(nb, { resolution: '1K', samples: '3', enableSequential: 'false' }).label).toBe('$0.201');
+    expect(quote(nb, { resolution: '1K', samples: '3', enableSequential: 'true' }).note).toBe('Your request will cost $0.067 per output file.');
+  });
+  it('adds the price per input image to every output file', () => {
+    // Output files x (price + input images x priceInput), as Wiro bills it.
+    const charge = (row: { price: number; priceInput?: number }, params: Record<string, unknown>) =>
+      quote(model([], { priceList: [{ inputs: {}, priceMethod: 'per-output-file', ...row }] }), { prompt: 'a', ...params }).amount;
+    expect(charge({ price: 0.006, priceInput: 0.01 }, { samples: '1' })).toBe(0.006);
+    expect(charge({ price: 0.006, priceInput: 0.01 }, { inputImage: ['a.png'], samples: '1' })).toBe(0.016);
+    expect(charge({ price: 0.006, priceInput: 0.01 }, { inputImage: ['a.png', 'b.png'], samples: 3 })).toBe(0.078);
+    expect(charge({ price: 0.05, priceInput: 0.01 }, { inputImage: ['a.png'], n: '4' })).toBe(0.24);
+    expect(charge({ price: 0.211, priceInput: 0.01 }, { inputImage: Array.from({ length: 16 }, (_, index) => `${index}.png`), samples: '10' })).toBe(3.71);
+    // A mask and a markup are not counted, nor are blank entries. The same image twice is two.
+    expect(charge({ price: 0.025, priceInput: 0.01 }, { inputImage: ['a.png'], inputImageMask: ['m.png'], inputImageMarkup: ['k.png'], samples: '2' })).toBe(0.07);
+    expect(charge({ price: 0.025, priceInput: 0.01 }, { inputImage: ['', ' ', 'a.png'], samples: '1' })).toBe(0.035);
+    expect(charge({ price: 0.025, priceInput: 0.01 }, { inputImage: ['a.png', 'a.png'], samples: '1' })).toBe(0.045);
+    // Outside a list: one address is one image, several with commas are that many, and an image drawn in the page is one.
+    expect(charge({ price: 0.025, priceInput: 0.01 }, { inputImage: 'https://x.test/1.png', samples: '2' })).toBe(0.07);
+    expect(charge({ price: 0.025, priceInput: 0.01 }, { inputImage: ['a.png'], inputImageUrl: 'https://x.test/1.png,https://x.test/2.png', samples: '1' })).toBe(0.055);
+    expect(charge({ price: 0.025, priceInput: 0.01 }, { inputImage: 'data:image/png;base64,iVBORw0KGgo=', samples: '1' })).toBe(0.035);
+    // Without a price per input image, the images cost nothing. A run the model may make up to 4 files in starts at one.
+    expect(charge({ price: 0.03 }, { inputImage: ['a.png', 'b.png'], samples: '2' })).toBe(0.06);
+    expect(charge({ price: 0.03, priceInput: 0.01 }, { inputImage: ['a.png'], maxImages: '4' })).toBe(0.04);
+  });
+  it('says what the input images add', () => {
+    const rows = [
+      { inputs: { quality: 'low' }, price: 0.006, priceInput: 0.01, priceMethod: 'per-output-file' },
+      { inputs: { quality: 'high' }, price: 0.211, priceInput: 0.01, priceMethod: 'per-output-file' },
+    ];
+    const gptImage = model([], { priceList: rows });
+    const note = (params: Record<string, unknown>) => quote(gptImage, { quality: 'low', ...params }).note;
+    expect(note({})).toBe('Your request will cost $0.006 per output file. Each input image adds $0.01 to every output file.');
+    expect(note({ inputImage: ['a.png'] })).toBe('Your request will cost $0.016 per output file. This includes $0.01 for 1 input image, which adds $0.01 to every output file.');
+    expect(note({ inputImage: ['a.png', 'b.png'], samples: '3' })).toBe('Your request will cost $0.026 per output file, $0.078 for 3 output files. This includes $0.06 for 2 input images. Each adds $0.01 to every output file.');
+    expect(quote(gptImage, { quality: 'low' }).options?.map(option => [option.price, option.note])).toEqual([
+      ['$0.006 / output', 'Plus $0.01 per input image, on every output file'], ['$0.211 / output', 'Plus $0.01 per input image, on every output file'],
+    ]);
+    // A row's own note does not hide it, and an offer comes off it too.
+    const noted = quote(model([], { priceList: [{ ...rows[0]!, note: 'One picture.' }] }), { quality: 'low' });
+    expect(noted.note).toBe('One picture. Each input image adds $0.01 to every output file.');
+    const offer = quote(model([], { discountPercent: 50, priceList: rows }), { quality: 'low', inputImage: ['a.png', 'b.png'], samples: '3' });
+    expect([offer.listLabel, offer.amount, offer.note]).toEqual(['$0.078', 0.039, 'Your request will cost $0.013 per output file, $0.039 for 3 output files. This includes $0.03 for 2 input images. Each adds $0.005 to every output file.']);
+    expect(offer.options?.[0]?.note).toBe('Plus $0.005 per input image, on every output file');
+    // A price per output megapixel keeps its own words.
+    const flux = quote(model([], { priceList: [{ inputs: { inputImage: 'QUANTITY:1' }, price: 0.03, priceExtra: 0.015, priceInput: 0.015, priceMethod: 'per-output-megapixel' }] }), { inputImage: ['a.png', 'b.png'] });
+    expect([flux.label, flux.note]).toEqual(['from $0.03', '$0.03 for an output image up to 1024 x 1024 pixels, plus $0.015 for each further 1024 x 1024 block, plus $0.015 per 1024 x 1024 block of each input image, at most 4 blocks per image.']);
   });
   it('prices per second of input audio or video for the clicked file, each input at most maxSeconds', () => {
     const vsr = model([], { priceList: [
@@ -226,6 +275,17 @@ describe('price', () => {
     const range = quote(model([], { pricing: '$0.015 to $0.025 / per second of input video' }), {});
     expect([range.label, range.note]).toEqual(['from $0.015 / video second', 'From $0.015 to $0.025 per second of input video, depending on the settings.']);
     expect(quote(model([], { pricing: '$0.14 / per output file' }), { n: 3 }).label).toBe('$0.42');
+  });
+  it('reads the price per input image from the summary', () => {
+    const one = model([], { pricing: '$0.04 / per output file, plus $0.01 per input image, on every output file' });
+    const result = quote(one, { inputImage: ['a.png'], samples: '2' });
+    expect([result.label, result.note]).toEqual(['$0.10', 'Your request will cost $0.05 per output file, $0.10 for 2 output files. This includes $0.02 for 1 input image, which adds $0.01 to every output file.']);
+    const range = model([], { pricing: '$0.013 to $0.712 / per output file, plus $0.01 per input image, on every output file' });
+    expect([quote(range, {}).label, quote(range, {}).note]).toEqual(['from $0.013', 'From $0.013 to $0.712 per output file, depending on the settings. Each input image adds $0.01 to every output file.']);
+    const from = quote(range, { inputImage: ['a.png', 'b.png'] });
+    expect([from.label, from.note]).toEqual(['from $0.033', 'From $0.033 to $0.732 per output file, depending on the settings. This includes $0.02 for 2 input images. Each adds $0.01 to every output file.']);
+    // A list row stays short: the price without input images, as where it starts.
+    expect([one, range].map(shortPricing)).toEqual(['from $0.04 / output', 'from $0.013 / output']);
   });
   it('turns a per-second range into totals when every setting counts the same seconds', () => {
     // The price line of kandinskylab/kandinsky-6-0-vsr-2-0: three rates, caps of 60 and 20 seconds.

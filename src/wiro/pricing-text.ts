@@ -44,6 +44,7 @@ interface DynamicPriceRow {
   inputs?: Record<string, unknown>;
   note?: string;
   priceExtra?: number;
+  // On a price per output file: what each input image adds to every output file. On a megapixel price: see pixelPrice.
   priceInput?: number;
   // On a price per second of input audio or video: each input counts at most this many seconds.
   maxSeconds?: number;
@@ -149,6 +150,12 @@ function amountRange(amounts: number[]): string | undefined {
   const low = Math.min(...amounts);
   const high = Math.max(...amounts);
   return low === high ? `$${formatPrice(low)}` : `$${formatPrice(low)} to $${formatPrice(high)}`;
+}
+
+/** What each input image adds, after a price per output file; empty when no row sets it. */
+function inputImagePrice(rows: DynamicPriceRow[]): string {
+  const range = amountRange(rows.map(row => positiveAmount(row.priceInput)).filter(amount => amount > 0));
+  return range ? `, plus ${range} per input image, on every output file` : '';
 }
 
 function positiveAmount(value: unknown): number {
@@ -351,10 +358,11 @@ function formatDynamicPrice(rows: DynamicPriceRow[], detailed: boolean, items: M
     // One range per method, in the order of the rows: a price per second of
     // input audio and a price per run are not on one scale, so no range spans two.
     for (const method of new Set(unit.map(row => row.priceMethod))) {
-      const prices = [...new Set(unit.filter(row => row.priceMethod === method).map(row => row.price))].sort((a, b) => a - b);
+      const priced = unit.filter(row => row.priceMethod === method);
+      const prices = [...new Set(priced.map(row => row.price))].sort((a, b) => a - b);
       const low = prices[0] ?? 0;
       const high = prices[prices.length - 1] ?? low;
-      const label = PRICE_METHOD_LABELS[method];
+      const label = `${PRICE_METHOD_LABELS[method]}${method === 'per-output-file' ? inputImagePrice(priced) : ''}`;
       parts.push(low === high
         ? `$${formatPrice(low)} / ${label}`
         : `$${formatPrice(low)} to $${formatPrice(high)} / ${label}`);

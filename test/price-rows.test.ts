@@ -153,6 +153,7 @@ describe('prices in credits', () => {
     expect([images.label, images.note]).toEqual(['10 credits', 'Your request will cost 3.3 credits per output file, 10 credits for 3 output files. This includes 6 credits for 2 input images. Each adds 1 credit to every output file.']);
     expect(shortPricing({ slug: 'a', title: 'a', categories: [], pricing: '$0.015 to $0.025 / per second of input video' })).toBe('from 1.5 credits / video second');
     expect(shortPricing({ slug: 'a', title: 'a', categories: [], pricing: '$0.1 to $0.6 / per run' })).toBe('from 10 credits / run');
+    expect(shortPricing({ slug: 'a', title: 'a', categories: [], pricing: '$0.15 to $1.8 / per run', discountPercent: 60 })).toBe('from 6 credits / run');
     expect([formatBalance(12.349), formatBalance(0.29), formatBalance(0.01)]).toEqual(['1,234 credits', '29 credits', '1 credit']);
   });
 });

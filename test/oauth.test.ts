@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { OAuth, webLocks, type StoredTokens } from '../src/auth/oauth.js';
 import { DEFAULT_CONFIG, OLD_ISSUER } from '../src/config.js';
 import { WiroError } from '../src/wiro/client.js';
+import { addHistory, addToTray, claimWork, CONSENT_KEY, forgetAccountWork, readHistory, readTray } from '../src/ui/services.js';
+import type { Platform } from '../src/platform.js';
+import type { HistoryEntry } from '../src/types.js';
 import { fakeFetch, json, memoryStore, testPlatform, tokens, type Call } from './fake-wiro.js';
 
 const TOKENS_KEY = 'wiro.oauth.tokens';
@@ -159,6 +162,116 @@ describe('tokens', () => {
     const ended = new OAuth(testPlatform({ storage, store }), DEFAULT_CONFIG, fakeFetch({ 'Apps/OAuth/Token': () => json({ error: 'invalid_grant' }, 400) }));
     expect(await ended.accessToken()).toBeUndefined();
     expect(told).toBe(2);
+  });
+});
+
+describe('whose history and tray they are', () => {
+  /** A browser with one way to sign in, and the runs and tray items its panel shows. */
+  function browser(extra: Partial<Platform> = {}) {
+    let opened = '';
+    const platform = testPlatform({ launchAuth: async url => { opened = url; return undefined; }, ...extra });
+    let refreshes = true;
+    const oauth = new OAuth(platform, DEFAULT_CONFIG, fakeFetch({
+      'Apps/OAuth/Token': call => (call.body['grant_type'] === 'refresh_token' && !refreshes
+        ? json({ error: 'invalid_grant' }, 400)
+        : { access_token: 'wiro_at_1', refresh_token: 'wiro_rt_1', expires_in: 3600 }),
+      'Apps/OAuth/Revoke': () => ({}),
+    }));
+    return {
+      platform,
+      oauth,
+      signIn: async () => {
+        await oauth.signIn();
+        await oauth.completeSignIn(`https://x.chromiumapp.org/?code=abc&state=${new URL(opened).searchParams.get('state') ?? ''}`);
+      },
+      /** Wiro ended the sign-in: the next refresh is refused. */
+      runOut: async () => {
+        refreshes = false;
+        expect(await oauth.recoverFromUnauthorized('wiro_at_1')).toBe(false);
+        refreshes = true;
+      },
+      work: async () => ({ runs: (await readHistory(platform)).map(entry => entry.id), tray: (await readTray(platform)).map(item => item.title) }),
+    };
+  }
+  const run = (id: string): HistoryEntry => ({ id, model: 'x/y', outputs: [], chargedUsd: 0.1, at: 1 });
+  const nothing = { runs: [], tray: [] };
+
+  async function signedInTo(project: string) {
+    const page = browser();
+    await page.signIn();
+    await claimWork(page.platform.storage, project);
+    await addHistory(page.platform, run('run-1'));
+    await addToTray(page.platform, { kind: 'text', text: 'a', title: 'first' });
+    await page.platform.storage.set(CONSENT_KEY, { at: 1 });
+    return page;
+  }
+
+  it('drops them when another project signs in, after a switch and after a sign-in that ran out', async () => {
+    for (const end of ['signOut', 'runOut'] as const) {
+      const page = await signedInTo('1');
+      await (end === 'signOut' ? page.oauth.signOut() : page.runOut());
+      expect(await page.work(), end).toEqual(nothing);
+      await page.signIn();
+      // Not shown while the new project is not known yet, and gone once it is.
+      expect(await page.work(), end).toEqual(nothing);
+      await claimWork(page.platform.storage, '2');
+      expect(await page.work(), end).toEqual(nothing);
+      expect(await page.platform.storage.get(CONSENT_KEY), end).toBeUndefined();
+      await page.runOut();
+      await page.signIn();
+      await claimWork(page.platform.storage, '1');
+      expect(await page.work(), end).toEqual(nothing);
+    }
+  });
+
+  it('keeps them when the same project signs in again, with what was added since', async () => {
+    const page = await signedInTo('1');
+    await page.runOut();
+    await addToTray(page.platform, { kind: 'text', text: 'b', title: 'while signed out' });
+    await page.signIn();
+    await addHistory(page.platform, run('run-2'));
+    await claimWork(page.platform.storage, '1');
+    // A second panel gets the same answer.
+    await claimWork(page.platform.storage, '1');
+    expect(await page.work()).toEqual({ runs: ['run-2', 'run-1'], tray: ['while signed out', 'first'] });
+    expect(await page.platform.storage.get(CONSENT_KEY)).toEqual({ at: 1 });
+  });
+
+  it('keeps them through a sign-in that ended before Wiro named its project', async () => {
+    const page = await signedInTo('1');
+    await page.runOut();
+    await page.signIn();
+    await addHistory(page.platform, run('unknown'));
+    await page.runOut();
+    await page.signIn();
+    await claimWork(page.platform.storage, '1');
+    expect(await page.work()).toEqual({ runs: ['run-1'], tray: ['first'] });
+  });
+
+  it('drops them when it cannot tell whose they are', async () => {
+    // Wiro's answer names no project.
+    const page = await signedInTo('1');
+    await page.runOut();
+    await page.signIn();
+    await claimWork(page.platform.storage, undefined);
+    await claimWork(page.platform.storage, '1');
+    expect(await page.work()).toEqual(nothing);
+
+    // Runs of an older version, which kept no project, found signed out.
+    const older = browser();
+    await addHistory(older.platform, run('old'));
+    await addToTray(older.platform, { kind: 'text', text: 'a', title: 'old' });
+    await older.signIn();
+    expect(await older.work()).toEqual(nothing);
+  });
+
+  it('leaves nothing set aside after Sign out in the menu', async () => {
+    const page = await signedInTo('1');
+    await page.oauth.signOut();
+    await forgetAccountWork(page.platform);
+    await page.signIn();
+    await claimWork(page.platform.storage, '1');
+    expect(await page.work()).toEqual(nothing);
   });
 });
 

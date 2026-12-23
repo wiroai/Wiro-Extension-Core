@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { Account, Job, ModelSummary, TaskOutput } from '../../types.js';
 import type { SafetyBlock, SafetyGate, SafetyMode } from '../../safety/types.js';
 import { resultRefusal } from '../../safety/messages.js';
-import { shortPricing } from '../../pricing/price.js';
+import { offerPricing, shortPricing } from '../../pricing/price.js';
 import type { PriceQuote } from '../../pricing/price.js';
 import { formatBalance, inUnit } from '../../pricing/money.js';
 import { REPORT_NOTE_MAX, REPORT_REASONS, type ReportReason, type WiroApi } from '../../wiro/api.js';
@@ -137,7 +137,7 @@ export function ModelRow({ model, selected, note, onPick }: { model: ModelSummar
       <span class="mi">{modelInitials(model.slug)}</span>
       <span class="n">{model.slug}</span>
       <span class="o">{note && `${note} · `}<OfferBadge percent={model.discountPercent} />{model.title}</span>
-      <span class="pr" title={inUnit(model.pricing)}>{shortPricing(model)}</span>
+      <span class="pr" title={inUnit(offerPricing(model))}>{shortPricing(model)}</span>
     </button>
   );
 }

@@ -8,7 +8,7 @@ import { buyCredits, settlePurchases } from '../wiro/store.js';
 import { findAction, type Catalog, type CatalogAction } from '../catalog/catalog.js';
 import { JOB_KEY, TRAY_ID, MORE_ID } from '../background/menus.js';
 import type { Account, Job } from '../types.js';
-import { addToTray, createServices, forgetAccountWork, type Services } from './services.js';
+import { addToTray, claimWork, createServices, forgetAccountWork, type Services } from './services.js';
 import { Header, ReadAccessBox } from './components/common.js';
 import { ActionView } from './views/action.js';
 import { HistoryView, HomeView, MoreView, SignInView, StudioView, TrayView } from './views/others.js';
@@ -35,7 +35,18 @@ function App({ services }: { services: Services }) {
   const settling = useRef<Promise<void> | undefined>(undefined);
   const { store } = platform;
 
-  const refreshAccount = () => void api.getAccount().then(setAccount).catch(() => setAccount(null));
+  // Counts the sign-ins that ended, so an answer for the last account never reaches the next one.
+  const ended = useRef(0);
+  function refreshAccount() {
+    const asked = ended.current;
+    void api.getAccount().then(async next => {
+      if (asked !== ended.current) return;
+      await claimWork(platform.storage, next.projectId);
+      if (asked === ended.current) setAccount(next);
+    }).catch(() => {
+      if (asked === ended.current) setAccount(null);
+    });
+  }
 
   // Credits bought in the store reach the balance once Wiro has checked the purchase.
   function settle(): Promise<void> {
@@ -111,8 +122,12 @@ function App({ services }: { services: Services }) {
   }, []);
 
   useEffect(() => {
-    // The next account has its own prices, however the last one's sign-in ended.
-    if (signedIn === false) services.directory.forget();
+    // The next account has its own prices, name and balance, however the last one's sign-in ended.
+    if (signedIn === false) {
+      ended.current += 1;
+      services.directory.forget();
+      setAccount(undefined);
+    }
     if (!signedIn) return;
     refreshAccount();
     if (!store) return;
@@ -157,8 +172,8 @@ function App({ services }: { services: Services }) {
       {added && <div class="box ok" onClick={() => setAdded(undefined)}>{added}</div>}
       {notice && <div class="box err" onClick={() => setNotice(undefined)}>{notice}</div>}
       {route.name === 'home' && <HomeView catalog={catalog} siteAccess={platform.siteAccess} onHistory={() => setRoute({ name: 'history' })} onTray={() => setRoute({ name: 'tray' })} onMore={() => undefined} />}
-      {route.name === 'history' && <HistoryView services={services} onBack={home} />}
-      {route.name === 'tray' && <TrayView services={services} onBack={home} onUse={job => setRoute({ name: 'more', job })} />}
+      {route.name === 'history' && <HistoryView services={services} account={account} onBack={home} />}
+      {route.name === 'tray' && <TrayView services={services} account={account} onBack={home} onUse={job => setRoute({ name: 'more', job })} />}
       {route.name === 'more' && catalog && (
         <MoreView catalog={catalog} job={route.job} onBack={home}
           onPick={action => setRoute(action.agent === 'studio' ? { name: 'studio', job: route.job } : { name: 'action', job: route.job, action })} />

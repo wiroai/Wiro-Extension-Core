@@ -127,7 +127,7 @@ export function ActionView(props: {
 
   useEffect(() => {
     void readTray(platform).then(setTray);
-  }, []);
+  }, [props.account]);
 
   useEffect(() => {
     if (phase !== 'running') return;

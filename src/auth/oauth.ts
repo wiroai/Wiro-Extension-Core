@@ -1,6 +1,7 @@
 import { endpoints, OLD_ISSUER, OLD_REVOKE_URL, type WiroConfig } from '../config.js';
 import type { Platform } from '../platform.js';
 import { retryAfterSeconds, WiroError, type TokenSource } from '../wiro/client.js';
+import { HISTORY_KEY, setWorkAside } from './account-work.js';
 import { createPkce, randomString } from './pkce.js';
 
 // Sign-in with the Wiro account through Wiro's OAuth 2.1 server on the Wiro API,
@@ -162,6 +163,11 @@ export class OAuth implements TokenSource {
     const code = answer.get('code');
     if (!code) throw new SignInError('wiro.ai did not send a sign-in code.');
 
+    // Runs or tokens still here are an earlier sign-in's. Without them, the tray
+    // holds only what was added while signed out, and it stays.
+    const { storage } = this.platform;
+    if (await storage.get(HISTORY_KEY) || await storage.get(TOKENS_KEY)) await setWorkAside(storage);
+
     const result = await this.tokenRequest({
       grant_type: 'authorization_code',
       code,
@@ -185,6 +191,7 @@ export class OAuth implements TokenSource {
   /** Signs out here and ends the sign-in at Wiro, which also drops it from Connected apps. */
   async signOut(): Promise<void> {
     const tokens = await this.stored();
+    if (tokens) await setWorkAside(this.platform.storage);
     await this.platform.storage.remove(TOKENS_KEY);
     if (!tokens) return;
     this.storeSignedOut();
@@ -198,6 +205,7 @@ export class OAuth implements TokenSource {
   }
 
   async forget(): Promise<void> {
+    if (await this.stored()) await setWorkAside(this.platform.storage);
     await this.platform.storage.remove(TOKENS_KEY);
     this.storeSignedOut();
   }

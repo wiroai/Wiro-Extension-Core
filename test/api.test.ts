@@ -238,6 +238,27 @@ describe('runs', () => {
     });
   });
 
+  it('reads what a finished run was charged, which Wiro books a moment later', async () => {
+    vi.useFakeTimers();
+    /** The charge, and how often the task was read for it. */
+    const charge = async (...answers: Array<string | null | Error>) => {
+      const { api, routes } = signedIn({
+        'Task/Detail': () => {
+          const answer = answers.shift() ?? null;
+          if (answer instanceof Error) throw answer;
+          return { result: true, tasklist: [task({ status: 'task_postprocess_end', pexit: '0', totalcost: '0.15', chargedcost: answer })] };
+        },
+      });
+      const read = api.readCharge({ id: '501', model: 'google/veo3-1' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      return [await read, routes().length];
+    };
+    expect(await charge(null, null, '0.06')).toEqual([0.06, 3]);
+    expect(await charge('0')).toEqual([0, 1]);
+    // Not booked in time: no amount, never $0.
+    expect(await charge()).toEqual([undefined, 5]);
+  });
+
   it('reads an LLM answer from its lines or its raw text', async () => {
     for (const [content, text] of [[{ answer: ['One', 'Two'] }, 'One\nTwo'], [{ raw: 'Plain' }, 'Plain']] as const) {
       const { api } = signedIn({ 'Task/Detail': () => ({ result: true, tasklist: [task({ status: 'task_postprocess_end', pexit: '0', outputs: [{ contenttype: 'raw', content }] })] }) });

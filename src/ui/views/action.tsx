@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Services } from '../services.js';
-import { addHistory, addToTray, CONSENT_KEY, lastModel, readTray, rememberModel } from '../services.js';
+import { addHistory, addToTray, CONSENT_KEY, lastModel, noteCharge, readTray, rememberModel } from '../services.js';
 import type { CatalogAction } from '../../catalog/catalog.js';
 import { actionInput, actionTitle } from '../../catalog/catalog.js';
 import type { SortOrder } from '../../catalog/models.js';
 import { acceptsInput, buildParams, fileFieldPositions, missingInputs, orderedFileSlots, slotsFor, withDefaults, type CommonValues, type InputFit } from '../../gateway/gateway.js';
 import { formatUsd, quote } from '../../pricing/price.js';
 import { formatBalance } from '../../pricing/money.js';
-import type { Account, Job, MediaKind, ModelDetail, ModelSummary, TaskResult, TrayItem } from '../../types.js';
+import type { Account, Job, MediaKind, ModelDetail, ModelSummary, TaskReference, TaskResult, TrayItem } from '../../types.js';
 import { CommonFields, SpecificFields } from '../components/fields.js';
 import { ConsentCard, HiddenResults, Icon, InputCard, ModelButton, ModelRow, Outputs, PriceBox, RefusalBox, ReportButton, saveFile, useScreened } from '../components/common.js';
 import { WiroError } from '../../wiro/client.js';
@@ -24,6 +24,11 @@ function initialValues(job: Job, input: MediaKind | 'text' | 'url'): CommonValue
   else if (input === 'url') values.url = job.url;
   else if (job.url) values.files[input === 'text' ? 'image' : input] = [job.url];
   return values;
+}
+
+/** What a run cost. A model with a discount is charged less than the list price, so its run has no amount until the charge is known. */
+function costOf(task: TaskReference, model: ModelDetail | undefined): number | undefined {
+  return task.chargedUsd ?? (model?.discountPercent ? undefined : task.costUsd) ?? undefined;
 }
 
 export function ActionView(props: {
@@ -219,18 +224,21 @@ export function ActionView(props: {
       if (final.state === 'completed') {
         setPhase('done');
         await rememberModel(platform, actionKey, detail.slug);
+        const id = final.task.id ?? final.task.token ?? String(Date.now());
+        const cost = costOf(final.task, detail);
         await addHistory(platform, {
-          id: final.task.id ?? final.task.token ?? String(Date.now()),
+          id,
           ...(final.task.id ? { taskId: final.task.id } : {}),
           model: detail.slug,
           modelTitle: detail.title,
           actionLabel: title,
           outputs: final.outputs,
-          chargedUsd: final.task.chargedUsd ?? final.task.costUsd ?? null,
+          chargedUsd: cost ?? null,
           at: Date.now(),
           ...(platform.safety ? { safetyMode: outputMode(action) } : {}),
         });
         props.onBalanceChange();
+        if (cost === undefined) void showCharge(final, id).catch(() => undefined);
       } else {
         setPhase('failed');
         setMessage(final.error || (final.state === 'cancelled' ? 'The run was cancelled.' : 'The run failed. Failed runs are not charged.'));
@@ -250,6 +258,14 @@ export function ActionView(props: {
       if (!(error instanceof WiroError && error.readAccess)) setMessage(error instanceof Error ? error.message : String(error));
       props.onError(error);
     }
+  }
+
+  /** Adds the charge of a finished run to its result, which is on screen already, and to its history entry. */
+  async function showCharge(final: TaskResult, id: string) {
+    const chargedUsd = await api.readCharge(final.task);
+    if (chargedUsd === undefined) return;
+    setResult(shown => (shown === final ? { ...final, task: { ...final.task, chargedUsd } } : shown));
+    await noteCharge(platform, id, chargedUsd);
   }
 
   async function cancel() {
@@ -318,7 +334,7 @@ export function ActionView(props: {
   }
 
   if (phase === 'done' && result) {
-    const charged = result.task.chargedUsd ?? result.task.costUsd;
+    const charged = costOf(result.task, detail);
     // Only results the filter let through (Safari) show, save or copy.
     const first = screened.shown.find(output => output.url);
     return (

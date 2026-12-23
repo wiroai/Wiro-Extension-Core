@@ -30,6 +30,9 @@ const POLL_FIRST_MS = 1_000;
 const POLL_MAX_MS = 3_000;
 /** A run keeps being read through this many failed reads in a row. */
 const POLL_MAX_FAILURES = 10;
+/** Reads of a finished task for a charge that is not booked yet. */
+const CHARGE_READS = 5;
+const CHARGE_READ_MS = 1_000;
 
 export class WiroApi {
   private studioSession: string | undefined;
@@ -131,6 +134,19 @@ export class WiroApi {
     const submitted = await this.runModel(model, params, signal);
     onUpdate(submitted);
     return this.poll(submitted.task, onUpdate, signal);
+  }
+
+  /**
+   * What a finished run was charged. Wiro books the charge a moment after the
+   * task ends, so this reads the task a few times. Undefined when it takes longer.
+   */
+  async readCharge(task: Pick<TaskReference, 'id' | 'token' | 'model'>): Promise<number | undefined> {
+    for (let read = 0; read < CHARGE_READS; read += 1) {
+      await sleep(CHARGE_READ_MS);
+      const charged = (await this.getTask(task).catch(() => undefined))?.task.chargedUsd;
+      if (typeof charged === 'number') return charged;
+    }
+    return undefined;
   }
 
   /** Reads the task until it ends (or the deadline passes), more slowly as it goes. */

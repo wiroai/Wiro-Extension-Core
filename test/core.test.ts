@@ -5,6 +5,8 @@ import { quote, shortPricing, priceSortKey, formatUsd } from '../src/pricing/pri
 import { validCatalog } from '../src/catalog/catalog.js';
 import { DEFAULT_CATALOG } from '../src/catalog/default-catalog.js';
 import { buildMenus, jobFromClick, type MenuItem } from '../src/background/menus.js';
+import { ModelDirectory } from '../src/catalog/models.js';
+import type { WiroApi } from '../src/wiro/api.js';
 import type { ModelDetail, ModelParameter } from '../src/types.js';
 
 function param(id: string, type: string, extra: Partial<ModelParameter> = {}): ModelParameter {
@@ -21,6 +23,37 @@ describe('pkce', () => {
   });
   it('makes verifiers from the unreserved set', () => {
     expect(randomString(64)).toMatch(/^[A-Za-z0-9._~-]{64}$/);
+  });
+});
+
+describe('model directory', () => {
+  it('asks once while an account is signed in, and again for the next account', async () => {
+    let discountPercent: number | undefined = 50;
+    let asked = 0;
+    const api = { getModel: async () => { asked += 1; return model([], { discountPercent }); } };
+    const directory = new ModelDirectory(api as unknown as WiroApi);
+    await directory.detail('x/y');
+    expect((await directory.detail('x/y')).discountPercent).toBe(50);
+    expect(asked).toBe(1);
+    // Signed out, and another account signs in: the last account's own discount must be gone.
+    discountPercent = undefined;
+    directory.forget();
+    expect((await directory.detail('x/y')).discountPercent).toBeUndefined();
+    expect(asked).toBe(2);
+  });
+
+  it('keeps nothing from a list that was still loading at the sign-out', async () => {
+    let answer: (page: { models: ModelDetail[]; nextStart: null }) => void = () => {};
+    const api = { searchModels: () => new Promise(resolve => { answer = resolve; }) };
+    const directory = new ModelDirectory(api as unknown as WiroApi);
+    const last = directory.list(['upscale']);
+    const answerLast = answer;
+    directory.forget();
+    answerLast({ models: [model([], { discountPercent: 50 })], nextStart: null });
+    expect((await last)[0]?.discountPercent).toBe(50);
+    const next = directory.list(['upscale']);
+    answer({ models: [model([])], nextStart: null });
+    expect((await next)[0]?.discountPercent).toBeUndefined();
   });
 });
 

@@ -111,6 +111,8 @@ function App({ services }: { services: Services }) {
   }, []);
 
   useEffect(() => {
+    // The next account has its own prices, however the last one's sign-in ended.
+    if (signedIn === false) services.directory.forget();
     if (!signedIn) return;
     refreshAccount();
     if (!store) return;

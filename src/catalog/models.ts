@@ -65,7 +65,9 @@ export class ModelDirectory {
 
   private async category(category: string, sort: 'relevance' | 'ratedusercount' | 'time'): Promise<ModelSummary[]> {
     const key = `${category}|${sort}`;
-    const cached = this.lists.get(key);
+    // Kept where it was asked: a list still loading at a sign-out never reaches the next account.
+    const lists = this.lists;
+    const cached = lists.get(key);
     if (cached && Date.now() - cached.at < LIST_TTL_MS) return cached.models;
     const models: ModelSummary[] = [];
     let start = 0;
@@ -75,17 +77,24 @@ export class ModelDirectory {
       if (page.nextStart === null || page.models.length === 0) break;
       start = page.nextStart;
     }
-    this.lists.set(key, { at: Date.now(), models });
+    lists.set(key, { at: Date.now(), models });
     return models;
   }
 
-  /** A model's schema, fetched once per panel session. */
+  /** Drops every answer kept so far: a price carries the discount of the account that asked for it. */
+  forget(): void {
+    this.lists = new Map();
+    this.details = new Map();
+  }
+
+  /** A model's schema, fetched once per sign-in while the panel is open. */
   detail(slug: string): Promise<ModelDetail> {
-    let pending = this.details.get(slug);
+    const details = this.details;
+    let pending = details.get(slug);
     if (!pending) {
       pending = this.api.getModel(slug).then(model => (this.hidden.strict ? withStrictSettings(model) : model));
-      pending.catch(() => this.details.delete(slug));
-      this.details.set(slug, pending);
+      pending.catch(() => details.delete(slug));
+      details.set(slug, pending);
     }
     return pending;
   }

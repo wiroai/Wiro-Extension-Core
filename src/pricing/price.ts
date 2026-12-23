@@ -198,22 +198,44 @@ export function matchingRow(rows: PriceRow[], params: Record<string, unknown>): 
 // ---------------------------------------------------------------------------
 // One row's price and sentence.
 
-function countParam(params: Record<string, unknown>): number {
+/** A model as a price needs it: its settings are there once Tool/Detail has loaded. */
+type PricedModel = ModelSummary & { parameters?: ModelDetail['parameters'] };
+
+// What two models leave out of a run. Kandinsky ImageSR 2.0 takes this many
+// images at each maximum size, and Wan 2.7 Image makes at most 4 images while
+// enableSequential is off.
+const IMAGES_TAKEN: Record<string, number> = { '2K': 100, '4K': 40, '8K': 8 };
+const SEPARATE_IMAGES = 4;
+
+/**
+ * How many output files a run makes: its count setting, else one for each size
+ * in targetSizes, else one for each input file on a model without a prompt,
+ * such as a converter, else one.
+ */
+function outputCount(model: PricedModel, params: Record<string, unknown>): number {
   // With enableSequential on, the count is only the most files the model may make.
   if (String(params['enableSequential']) === 'true') return 1;
   for (const key of ['samples', 'n', 'numberOfImages', 'numImages', 'numOutputs', 'numberOfOutputs', 'count', 'batchSize', 'numberOfVideos']) {
     const value = Number(params[key]);
-    if (Number.isFinite(value) && value > 0) return Math.max(1, Math.floor(value));
+    if (Number.isFinite(value) && value > 0) return Math.max(1, Math.min(Math.floor(value), params['enableSequential'] === undefined ? value : SEPARATE_IMAGES));
   }
-  return 1;
+  const sizes = Array.isArray(params['targetSizes']) ? params['targetSizes'] : String(params['targetSizes'] ?? '').split(/[;,]/);
+  const listed = sizes.filter(size => String(size).trim() !== '').length;
+  if (listed > 0) return listed;
+  const items = (model.parameters ?? []).flatMap(group => group.items);
+  if (items.some(item => item.id === 'prompt')) return 1;
+  const files = items.filter(item => FILE_TYPES.has(item.type)).reduce((total, item) => total + filesIn(params[item.id]), 0);
+  return Math.max(1, Math.min(files, IMAGES_TAKEN[String(params['maxSize'])] ?? files));
 }
+
+const FILE_TYPES = new Set(['fileinput', 'multifileinput', 'multifileinputdrop', 'combinefileinput']);
 
 // The fields a run's input images go in. A mask and a markup (inputImageMask,
 // inputImageMarkup) say where to change an image and are not counted.
 const INPUT_IMAGE_FIELDS = ['inputImage', 'inputImageUrl', 'inputImageMultiple', 'inputImageUrlMultiple'];
 
-/** How many images a field sends: each entry of a list, each address in a text of addresses with commas, or one. */
-function imagesIn(value: unknown): number {
+/** How many files a field sends: each entry of a list, each address in a text of addresses with commas, or one. */
+function filesIn(value: unknown): number {
   if (Array.isArray(value)) return value.filter(item => String(item ?? '').trim() !== '').length;
   const parts = String(value ?? '').split(',').filter(part => part.trim() !== '');
   return parts.every(part => /^\s*https?:\/\//i.test(part)) ? parts.length : 1;
@@ -227,7 +249,7 @@ function inputImageRate(row: PriceRow): number {
 /** What a run's input images add to each of its output files, and the sentence that says so. */
 function inputImagePart(rate: number, params: Record<string, unknown>, files = 1): { each: number; sentence: string } {
   if (rate === 0) return { each: 0, sentence: '' };
-  const images = INPUT_IMAGE_FIELDS.reduce((total, field) => total + imagesIn(params[field]), 0);
+  const images = INPUT_IMAGE_FIELDS.reduce((total, field) => total + filesIn(params[field]), 0);
   const each = rate * images;
   if (images === 0) return { each, sentence: ` Each input image adds ${formatRate(rate)} to every output file.` };
   const part = formatRate(each * files);
@@ -273,7 +295,7 @@ function runTimeQuote(model: ModelSummary, sentence: string, scale = 1): PriceQu
     : { approximate: true, label: 'by run time', note: sentence };
 }
 
-function rowQuote(row: PriceRow, model: ModelSummary, params: Record<string, unknown>, context: QuoteContext): PriceQuote {
+function rowQuote(row: PriceRow, model: PricedModel, params: Record<string, unknown>, context: QuoteContext): PriceQuote {
   const price = Number(row.price) || 0;
   const note = rowNote(row);
   const say = (sentence: string): string => note ?? sentence;
@@ -285,7 +307,7 @@ function rowQuote(row: PriceRow, model: ModelSummary, params: Record<string, unk
     case 'per-output-file': {
       const rate = inputImageRate(row);
       if (price === 0 && rate === 0) return { amount: 0, approximate: false, label: 'Free', note: say('Free to run right now.') };
-      const count = countParam(params);
+      const count = outputCount(model, params);
       const images = inputImagePart(rate, params, count);
       const each = price + images.each;
       // To 12 decimals, as Wiro bills it: float noise must not fail the balance check.
@@ -465,7 +487,9 @@ export function quote(model: ModelDetail, params: Record<string, unknown>, conte
   const percent = positive(model.discountPercent);
   const list = quoteAt(model, params, context, 1);
   if (percent === undefined || percent > 100) return inUnitQuote(list);
-  const offer = quoteAt(model, params, context, 1 - percent / 100);
+  const scaled = quoteAt(model, params, context, 1 - percent / 100);
+  // At 100% a run is free, also on a price that is set when the run ends.
+  const offer = percent === 100 ? { ...scaled, amount: 0, approximate: false, label: 'Free' } : scaled;
   if (list.amount === undefined || list.amount === 0 || offer.amount === undefined) return inUnitQuote({ ...offer, discountPercent: percent });
   return inUnitQuote({ ...offer, discountPercent: percent, listAmount: list.amount, listLabel: list.label });
 }

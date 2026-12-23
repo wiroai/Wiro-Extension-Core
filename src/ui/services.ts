@@ -63,6 +63,13 @@ export async function addHistory(platform: Platform, entry: HistoryEntry): Promi
   await platform.storage.set(HISTORY_KEY, items.slice(0, HISTORY_MAX));
 }
 
+/** Writes what a run was charged into its history entry, if the entry is still there. */
+export async function noteCharge(platform: Platform, id: string, chargedUsd: number): Promise<void> {
+  const items = await readHistory(platform);
+  if (!items.some(entry => entry.id === id)) return;
+  await platform.storage.set(HISTORY_KEY, items.map(entry => (entry.id === id ? { ...entry, chargedUsd } : entry)));
+}
+
 /**
  * Signing out leaves none of the account's work on this computer: its history,
  * its tray and its agreement to the photo rules go too, so the next person to

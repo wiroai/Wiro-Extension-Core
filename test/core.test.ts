@@ -177,6 +177,32 @@ describe('price', () => {
     const flux = quote(model([], { priceList: [{ inputs: { inputImage: 'QUANTITY:1' }, price: 0.03, priceExtra: 0.015, priceInput: 0.015, priceMethod: 'per-output-megapixel' }] }), { inputImage: ['a.png', 'b.png'] });
     expect([flux.label, flux.note]).toEqual(['from $0.03', '$0.03 for an output image up to 1024 x 1024 pixels, plus $0.015 for each further 1024 x 1024 block, plus $0.015 per 1024 x 1024 block of each input image, at most 4 blocks per image.']);
   });
+  it('is free after a 100% discount, however the model is priced', () => {
+    const reported = [{ inputs: {}, price: 0, priceMethod: 'reported-price', note: '$0.14 per 1M input tokens.' }];
+    for (const priced of [{ priceList: reported }, { priceList: [{ inputs: {}, price: 0.15, priceMethod: 'per-run' }] }, { estimatedCostUsd: 0.0023 }]) {
+      expect(quote(model([], { ...priced, discountPercent: 100 }), {})).toMatchObject({ amount: 0, approximate: false, label: 'Free', discountPercent: 100 });
+    }
+  });
+  it('counts the output files a run makes', () => {
+    const priceList = [{ inputs: {}, price: 0.059, priceMethod: 'per-output-file' }];
+    const param = (id: string, type: string): ModelParameter => ({ id, type, label: id, required: false, options: [], advanced: false });
+    const [image, prompt] = [param('inputImage', 'combinefileinput'), param('prompt', 'textarea')];
+    const three = { inputImage: ['a.png', 'b.png', 'c.png'] };
+    // One for each size.
+    const resize = model([image, prompt, param('targetSizes', 'multi-input')], { priceList });
+    expect(quote(resize, { ...three, targetSizes: '1024x1024;1920x1080;1080x1920' }).amount).toBe(0.177);
+    expect(quote(resize, { targetSizes: '1200x628, 1080x1080,' }).amount).toBe(0.118);
+    expect(quote(resize, { targetSizes: ['1200x628'] }).amount).toBe(0.059);
+    // One for each input file on a model without a prompt, and one from all of them with a prompt.
+    expect(quote(model([image], { priceList }), three).amount).toBe(0.177);
+    expect(quote(model([image], { priceList }), {}).amount).toBe(0.059);
+    expect(quote(model([image, prompt], { priceList }), three).amount).toBe(0.059);
+    // Kandinsky ImageSR 2.0 takes 8 images at 8K, and Wan 2.7 Image makes at most 4 separate images.
+    const ten = { inputImage: Array.from({ length: 10 }, (_, index) => `${index}.png`) };
+    expect(quote(model([image], { priceList }), { ...ten, maxSize: '8K' }).amount).toBe(0.472);
+    expect(quote(model([image], { priceList }), { ...ten, maxSize: '4K' }).amount).toBe(0.59);
+    expect(quote(model([image, prompt], { priceList }), { samples: '6', enableSequential: 'false' }).amount).toBe(0.236);
+  });
   it('prices per second of input audio or video for the clicked file, each input at most maxSeconds', () => {
     const vsr = model([], { priceList: [
       { inputs: { resolution: '720p' }, price: 0.015, priceMethod: 'per-input-video-second', maxSeconds: 60 },

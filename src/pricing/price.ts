@@ -69,12 +69,32 @@ function positive(value: unknown): number | undefined {
   return Number.isFinite(amount) && amount > 0 ? amount : undefined;
 }
 
+/** What is left of the list price after the caller's discount: 1 without one, 0 when the model is free. */
+function offerScale(model: ModelSummary): number {
+  const percent = positive(model.discountPercent);
+  return percent === undefined || percent > 100 ? 1 : 1 - percent / 100;
+}
+
+/** The price line of a model with the caller's discount taken off every amount in it. */
+export function offerPricing(model: ModelSummary): string | undefined {
+  const scale = offerScale(model);
+  if (scale === 1) return model.pricing;
+  return model.pricing?.replace(/\$\s?(\d[\d,]*(?:\.\d+)?(?:e-?\d+)?)/gi, (_, value: string) =>
+    `$${(Number(value.replace(/,/g, '')) * scale).toFixed(12).replace(/\.?0+$/, '')}`);
+}
+
 /**
- * A sortable price for list ordering. Fixed prices sort by their first amount;
- * prices set when the run ends or billed by run time sort by their estimate,
- * or last when they have none (the rates in their notes are not run prices).
+ * A sortable price for list ordering, after the caller's discount. Fixed prices
+ * sort by their first amount; prices set when the run ends or billed by run time
+ * sort by their estimate, or last when they have none (the rates in their notes
+ * are not run prices).
  */
 export function priceSortKey(model: ModelSummary): number {
+  const scale = offerScale(model);
+  return scale === 0 ? 0 : listSortKey(model) * scale;
+}
+
+function listSortKey(model: ModelSummary): number {
   const text = model.pricing ?? '';
   const estimate = typeof model.estimatedCostUsd === 'number' ? model.estimatedCostUsd : undefined;
   if (/^set when the run ends|^per second of run time|turn by turn|live session|^no fixed price/i.test(text)) {
@@ -90,9 +110,12 @@ export function isLiveModel(model: ModelSummary): boolean {
   return /turn by turn|live session/i.test(model.pricing ?? '');
 }
 
-/** The price line of a model, made short for list rows. */
+/** The price line of a model after the caller's discount, made short for list rows. */
 export function shortPricing(model: ModelSummary): string {
-  return inUnit(shortLine(model));
+  const scale = offerScale(model);
+  if (scale === 0) return 'free';
+  const estimate = model.estimatedCostUsd;
+  return inUnit(shortLine({ ...model, pricing: offerPricing(model), estimatedCostUsd: typeof estimate === 'number' ? estimate * scale : estimate }));
 }
 
 function shortLine(model: ModelSummary): string {

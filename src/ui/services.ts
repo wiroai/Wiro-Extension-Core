@@ -1,6 +1,7 @@
 import { DEFAULT_CONFIG, type WiroConfig } from '../config.js';
 import type { Platform } from '../platform.js';
 import { OAuth } from '../auth/oauth.js';
+import { dropWork, HISTORY_KEY, HISTORY_MAX, TRAY_KEY, TRAY_MAX } from '../auth/account-work.js';
 import { WiroApi } from '../wiro/api.js';
 import { WiroClient } from '../wiro/client.js';
 import { ModelDirectory } from '../catalog/models.js';
@@ -30,13 +31,9 @@ export function createServices(platform: Platform, config: WiroConfig = DEFAULT_
   };
 }
 
-const TRAY_KEY = 'wiro.tray';
-const HISTORY_KEY = 'wiro.history';
+export { claimWork, CONSENT_KEY } from '../auth/account-work.js';
+
 const LAST_MODEL_KEY = 'wiro.lastModel';
-/** Set once the person agreed to the photo rules (Safari), before the first run with a picture or clip. */
-export const CONSENT_KEY = 'wiro.safety.consent';
-const TRAY_MAX = 20;
-const HISTORY_MAX = 50;
 
 export async function readTray(platform: Platform): Promise<TrayItem[]> {
   return (await platform.storage.get<TrayItem[]>(TRAY_KEY)) ?? [];
@@ -76,7 +73,7 @@ export async function noteCharge(platform: Platform, id: string, chargedUsd: num
  * sign in here sees none of it and agrees for themselves.
  */
 export async function forgetAccountWork(platform: Platform): Promise<void> {
-  await Promise.all([HISTORY_KEY, TRAY_KEY, CONSENT_KEY].map(key => platform.storage.remove(key)));
+  await dropWork(platform.storage);
 }
 
 export async function lastModel(platform: Platform, actionKey: string): Promise<string | undefined> {

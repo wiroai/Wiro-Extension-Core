@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { challengeFor, randomString } from '../src/auth/pkce.js';
 import { buildParams, fitValue, missingInputs, slotsFor, acceptsInput, inputFit, withDefaults } from '../src/gateway/gateway.js';
-import { quote, shortPricing, priceSortKey, formatUsd } from '../src/pricing/price.js';
+import { offerPricing, quote, shortPricing, priceSortKey, formatUsd } from '../src/pricing/price.js';
 import { validCatalog } from '../src/catalog/catalog.js';
 import { DEFAULT_CATALOG } from '../src/catalog/default-catalog.js';
 import { buildMenus, jobFromClick, type MenuItem } from '../src/background/menus.js';
@@ -54,6 +54,18 @@ describe('model directory', () => {
     const next = directory.list(['upscale']);
     answer({ models: [model([])], nextStart: null });
     expect((await next)[0]?.discountPercent).toBeUndefined();
+  });
+
+  it('puts the lowest price after the discount first', async () => {
+    const models = [
+      model([], { slug: 'a/dear', pricing: '$0.1 / per run' }),
+      model([], { slug: 'a/offer', pricing: '$0.15 to $1.8 / per run', discountPercent: 60 }),
+      model([], { slug: 'a/cheap', pricing: '$0.01 / per run' }),
+      model([], { slug: 'a/free', pricing: 'Set when the run ends: $0.14 per 1M input tokens', discountPercent: 100 }),
+    ];
+    const api = { searchModels: async () => ({ models, nextStart: null }) };
+    const list = await new ModelDirectory(api as unknown as WiroApi).list(['x'], 'price');
+    expect(list.map(item => item.slug)).toEqual(['a/free', 'a/cheap', 'a/offer', 'a/dear']);
   });
 });
 
@@ -275,6 +287,24 @@ describe('price', () => {
     expect(shortPricing({ slug: 'a', title: 'a', categories: [], pricing: 'Set when the run ends (listed estimate $0.02): $1 per 1M input tokens' })).toBe('about $0.02');
     expect(priceSortKey({ slug: 'a', title: 'a', categories: [], pricing: 'Set when the run ends: $0.0021 per 1000 tokens' })).toBe(Number.POSITIVE_INFINITY);
     expect(priceSortKey({ slug: 'a', title: 'a', categories: [], pricing: '$0.00004 / per prompt character' })).toBe(0.00004);
+  });
+  it('takes the discount off the price in a list row', () => {
+    const short = (pricing: string | undefined, discountPercent: number, estimatedCostUsd?: number) =>
+      shortPricing({ slug: 'a', title: 'a', categories: [], pricing, discountPercent, estimatedCostUsd });
+    expect(short('$0.15 to $1.8 / per run', 60)).toBe('from $0.06 / run');
+    expect(short('$0.003 to $0.03 / per run', 50)).toBe('from $0.0015 / run');
+    expect(short('$0.0004 / per second of input video', 50)).toBe('$0.0002 / video second');
+    expect(short('$0.04 / per output file, plus $0.01 per input image, on every output file', 50)).toBe('from $0.02 / output');
+    expect(short('Set when the run ends (listed estimate $0.02): $1 per 1M input tokens', 50)).toBe('about $0.01');
+    expect(short('~$0.02 per run (estimated)', 25)).toBe('about $0.015');
+    expect(short(undefined, 50, 0.02)).toBe('about $0.01');
+    // At 100% a run is free, however the model is priced.
+    for (const pricing of ['$0.15 / per run', 'Set when the run ends: $0.14 per 1M input tokens', '~$0.02 per run (estimated)', undefined]) {
+      expect(short(pricing, 100), pricing).toBe('free');
+    }
+    // The full line, shown on hover.
+    expect(offerPricing({ slug: 'a', title: 'a', categories: [], pricing: '$0.15 to $10 / per run', discountPercent: 10 })).toBe('$0.135 to $9 / per run');
+    expect(offerPricing({ slug: 'a', title: 'a', categories: [], pricing: '$0.15 / per run' })).toBe('$0.15 / per run');
   });
   it('formats dollars', () => {
     expect(formatUsd(0.2)).toBe('$0.20');

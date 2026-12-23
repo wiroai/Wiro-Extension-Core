@@ -105,6 +105,8 @@ export interface TaskResult {
 }
 
 export interface Account {
+  /** The project the sign-in is for. */
+  projectId?: string;
   workspace: { kind: 'personal' | 'team' | 'unknown'; teamName?: string; organizationName?: string; role?: 'admin' | 'member' };
   balance: { currency: 'USD'; totalUsd: number; depositUsd: number; couponCreditUsd: number; storeRevenueUsd: number } | null;
 }

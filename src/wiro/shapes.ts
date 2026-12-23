@@ -146,13 +146,15 @@ function outputKind(mimeType: string, content?: string): TaskOutput['kind'] {
   return 'file';
 }
 
-/** The workspace and balance from Wallet/List: the USD wallet, else the first one. */
+/** The project, the workspace and the balance from Wallet/List: the USD wallet, else the first one. */
 export function toAccount(answer: WiroAnswer): Account {
   const wallets = (Array.isArray(answer['wallet']) ? answer['wallet'] : []).filter(isRecord);
   const wallet = wallets.find(row => row['symbol'] === 'USD') ?? wallets[0];
   const workspace = isRecord(answer['workspace']) ? answer['workspace'] : {};
   const role = workspace['role'];
+  const projectId = isRecord(answer['caller']) ? text(answer['caller']['projectid']) : undefined;
   return {
+    ...(projectId ? { projectId } : {}),
     workspace: compact<Account['workspace']>({
       kind: workspace['type'] === 'team' ? 'team' : workspace['type'] === 'personal' ? 'personal' : 'unknown',
       teamName: text(workspace['teamname']),

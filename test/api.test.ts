@@ -33,8 +33,9 @@ afterEach(() => {
 
 describe('calls to the Wiro API', () => {
   it('sends JSON with the access token and the client tag', async () => {
-    const { api, calls } = signedIn({ 'Wallet/List': () => ({ result: true, errors: [], wallet: [{ symbol: 'USD', amount: '12.3', giftedamount: '1', storeamount: 0 }], workspace: { type: 'personal' } }) });
+    const { api, calls } = signedIn({ 'Wallet/List': () => ({ result: true, errors: [], wallet: [{ symbol: 'USD', amount: '12.3', giftedamount: '1', storeamount: 0 }], workspace: { type: 'personal' }, caller: { projectid: '4821', keyaccess: 'full' } }) });
     expect(await api.getAccount()).toEqual({
+      projectId: '4821',
       workspace: { kind: 'personal' },
       balance: { currency: 'USD', totalUsd: 13.3, depositUsd: 12.3, couponCreditUsd: 1, storeRevenueUsd: 0 },
     });

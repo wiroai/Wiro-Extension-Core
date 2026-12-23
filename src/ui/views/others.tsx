@@ -4,7 +4,7 @@ import type { Platform } from '../../platform.js';
 import { readHistory, readTray, removeFromTray } from '../services.js';
 import type { Catalog, CatalogAction } from '../../catalog/catalog.js';
 import { actionsFor } from '../../catalog/catalog.js';
-import type { AgentTurn, ContentKind, HistoryEntry, Job, TaskOutput, TrayItem } from '../../types.js';
+import type { Account, AgentTurn, ContentKind, HistoryEntry, Job, TaskOutput, TrayItem } from '../../types.js';
 import { HiddenResults, Icon, InputCard, Outputs, RefusalBox, ReportButton, fileNameOf, hostOf, modelInitials, saveFile, useScreened } from '../components/common.js';
 import { pauseRefusal, requestRefusal } from '../../safety/messages.js';
 import { formatUsd } from '../../pricing/price.js';
@@ -141,11 +141,12 @@ export function MoreView(props: { catalog: Catalog; job: Job; onPick: (action: C
   );
 }
 
-export function TrayView(props: { services: Services; onUse: (job: Job) => void; onBack: () => void }) {
+export function TrayView(props: { services: Services; account?: Account | null; onUse: (job: Job) => void; onBack: () => void }) {
   const { platform } = props.services;
   const [items, setItems] = useState<TrayItem[]>([]);
   const load = () => void readTray(platform).then(setItems);
-  useEffect(load, []);
+  // Again once the account is known: after a new sign-in, its tray comes back then.
+  useEffect(load, [props.account]);
   return (
     <>
       <button class="back" onClick={props.onBack}>← Home</button>
@@ -180,11 +181,12 @@ export function TrayView(props: { services: Services; onUse: (job: Job) => void;
   );
 }
 
-export function HistoryView(props: { services: Services; onBack: () => void }) {
+export function HistoryView(props: { services: Services; account?: Account | null; onBack: () => void }) {
   const { platform, config, api } = props.services;
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [open, setOpen] = useState<HistoryEntry>();
-  useEffect(() => void readHistory(platform).then(setEntries), []);
+  // Again once the account is known: after a new sign-in, its runs come back then.
+  useEffect(() => void readHistory(platform).then(setEntries), [props.account]);
   // Results are looked at again before they show (Safari), older ones too.
   const screened = useScreened(platform.safety, open?.outputs, open?.safetyMode ?? 'chat');
   if (open) {
